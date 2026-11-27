@@ -1,7 +1,7 @@
 import asyncio
 
 from app.database.connection import get_pool
-from app.services.company_cache import get_company_context
+from app import rag
 from app.llm import generate_response, OLLAMA_MODEL
 
 
@@ -110,8 +110,8 @@ async def process_incoming_message(
         for row in reversed(rows)
     ]
 
-    # 5. Recuperar contexto empresarial desde la caché
-    company_context = get_company_context()
+    # 5. Recuperar SOLO los fragmentos relevantes a la pregunta (RAG)
+    company_context = await asyncio.to_thread(rag.buscar, text)
 
     # 6. Generar respuesta sin bloquear el event loop
     respuesta = await asyncio.to_thread(

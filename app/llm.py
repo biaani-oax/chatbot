@@ -71,7 +71,7 @@ def generate_response(
         think=False,
         options={
             "temperature": 0.2,
-            "num_ctx": 4096,
+            "num_ctx": 6144,
             "num_predict": 200
         }
     )

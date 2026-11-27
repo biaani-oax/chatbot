@@ -1,0 +1,182 @@
+"""
+Mini RAG de Biaani: indexa los .md del submódulo `conocimiento/` en Chroma
+y recupera los fragmentos más parecidos a la pregunta del usuario.
+
+Sigue las reglas del README del repo de conocimiento:
+- Cada "###" es un fragmento; se le antepone la ruta de títulos (# > ## > ###).
+- Se quitan el frontmatter (--- ... ---) y los comentarios HTML.
+- README.md no se indexa.
+- [COMPLETAR: ...] se reemplaza para que el bot nunca lo muestre.
+
+Uso manual (reindexar a la fuerza):
+    python -m app.rag --reindex
+    python -m app.rag "¿cuánto cuesta la membresía?"
+"""
+import hashlib
+import os
+import re
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+KNOWLEDGE_DIR = Path(os.getenv("KNOWLEDGE_DIR", PROJECT_ROOT / "conocimiento"))
+CHROMA_DIR = Path(os.getenv("CHROMA_DIR", PROJECT_ROOT / "chroma_db"))
+EMBED_MODEL = os.getenv("EMBED_MODEL", "qwen3-embedding:0.6b")
+# "0" = el embedder corre en CPU y deja la VRAM libre para el modelo de chat
+EMBED_NUM_GPU = os.getenv("EMBED_NUM_GPU", "0")
+TOP_K = int(os.getenv("RAG_TOP_K", "3"))
+COLLECTION = "biaani"
+
+# Qwen3-Embedding rinde mejor si la PREGUNTA lleva instrucción (los documentos no)
+QUERY_PREFIX = (
+    "Instruct: Dada una pregunta de un cliente, encuentra la información "
+    "de la academia Biaani que la responde\nQuery: "
+)
+PENDIENTE = "(Dato pendiente: se confirma por WhatsApp con una persona del equipo.)"
+
+_collection = None
+
+
+# ==========================================
+# 1. LEER Y PARTIR LOS MARKDOWN
+# ==========================================
+def limpiar(texto: str) -> str:
+    texto = re.sub(r"\A---\n.*?\n---\n", "", texto, flags=re.DOTALL)  # frontmatter
+    texto = re.sub(r"<!--.*?-->", "", texto, flags=re.DOTALL)         # notas del dueño
+    texto = re.sub(r"\[COMPLETAR[^\]]*\]", PENDIENTE, texto)
+    texto = re.sub(r"^-{3,}\s*$", "", texto, flags=re.MULTILINE)      # separadores ---
+    return texto
+
+
+def partir_markdown(texto: str, archivo: str) -> list[dict]:
+    """Devuelve un fragmento por cada '###' con su ruta de títulos."""
+    fragmentos = []
+    h1 = h2 = h3 = ""
+    cuerpo: list[str] = []
+
+    def cerrar():
+        contenido = "\n".join(cuerpo).strip()
+        if h3 and contenido:
+            ruta = " > ".join(t for t in (h1, h2, h3) if t)
+            fragmentos.append({
+                "id": f"{archivo}::{len(fragmentos):03d}",
+                "texto": f"{ruta}\n\n{contenido}",
+                "archivo": archivo,
+                "titulo": h3,
+            })
+
+    for linea in limpiar(texto).splitlines():
+        if linea.startswith("### "):
+            cerrar()
+            h3, cuerpo = linea[4:].strip(), []
+        elif linea.startswith("## "):
+            cerrar()
+            h2, h3, cuerpo = linea[3:].strip(), "", []
+        elif linea.startswith("# "):
+            cerrar()
+            h1, h2, h3, cuerpo = linea[2:].strip(), "", "", []
+        else:
+            cuerpo.append(linea)
+    cerrar()
+    return fragmentos
+
+
+def cargar_fragmentos() -> list[dict]:
+    if not KNOWLEDGE_DIR.exists():
+        raise RuntimeError(
+            f"No existe {KNOWLEDGE_DIR}. ¿Corriste 'git submodule update --init'?"
+        )
+    fragmentos = []
+    for ruta in sorted(KNOWLEDGE_DIR.glob("*.md")):
+        if ruta.name.lower() == "readme.md":
+            continue
+        fragmentos += partir_markdown(ruta.read_text(encoding="utf-8"), ruta.name)
+    return fragmentos
+
+
+def huella(fragmentos: list[dict]) -> str:
+    """Cambia si cambia cualquier md o el modelo de embeddings."""
+    h = hashlib.sha256(EMBED_MODEL.encode())
+    for f in fragmentos:
+        h.update(f["texto"].encode())
+    return h.hexdigest()[:16]
+
+
+# ==========================================
+# 2. EMBEDDINGS (Ollama) + CHROMA
+# ==========================================
+def embed(textos: list[str]) -> list[list[float]]:
+    import ollama
+    r = ollama.embed(
+        model=EMBED_MODEL,
+        input=textos,
+        options={"num_gpu": int(EMBED_NUM_GPU)} if EMBED_NUM_GPU != "" else None,
+    )
+    return r["embeddings"]
+
+
+def indexar(forzar: bool = False):
+    """Reindexa solo si los md cambiaron (o si se fuerza)."""
+    global _collection
+    import chromadb
+
+    fragmentos = cargar_fragmentos()
+    firma = huella(fragmentos)
+    client = chromadb.PersistentClient(path=str(CHROMA_DIR))
+
+    try:
+        actual = client.get_collection(COLLECTION, embedding_function=None)
+        if not forzar and actual.metadata.get("huella") == firma:
+            _collection = actual
+            print(f"RAG: índice al día ({actual.count()} fragmentos).")
+            return
+        client.delete_collection(COLLECTION)
+    except Exception:
+        pass  # no existía
+
+    col = client.create_collection(
+        COLLECTION,
+        embedding_function=None,
+        metadata={"hnsw:space": "cosine", "huella": firma},
+    )
+    col.add(
+        ids=[f["id"] for f in fragmentos],
+        documents=[f["texto"] for f in fragmentos],
+        embeddings=embed([f["texto"] for f in fragmentos]),
+        metadatas=[{"archivo": f["archivo"], "titulo": f["titulo"]} for f in fragmentos],
+    )
+    _collection = col
+    print(f"RAG: reindexados {len(fragmentos)} fragmentos de {KNOWLEDGE_DIR.name}/.")
+
+
+def buscar(pregunta: str, k: int = TOP_K) -> dict:
+    """
+    Devuelve los k fragmentos más parecidos con la MISMA forma que usaba
+    company_cache ({clave: {category, content}}), así llm.py no cambia.
+    """
+    if _collection is None:
+        indexar()
+    r = _collection.query(
+        query_embeddings=embed([QUERY_PREFIX + pregunta]),
+        n_results=k,
+    )
+    return {
+        meta["titulo"]: {"category": meta["archivo"], "content": doc}
+        for doc, meta in zip(r["documents"][0], r["metadatas"][0])
+    }
+
+
+if __name__ == "__main__":
+    import sys
+
+    if "--reindex" in sys.argv:
+        indexar(forzar=True)
+    elif len(sys.argv) > 1:
+        for titulo, item in buscar(" ".join(sys.argv[1:])).items():
+            print(f"\n--- [{item['category']}] {titulo}\n{item['content'][:300]}")
+    else:
+        for f in cargar_fragmentos():
+            print(f"{f['id']:32} {len(f['texto']):5} chars  {f['titulo']}")

@@ -1,0 +1,3 @@
+[submodule "conocimiento"]
+	path = conocimiento
+	url = https://github.com/biaani-oax/biaani.git
