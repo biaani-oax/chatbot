@@ -45,6 +45,9 @@ Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de est
 | `resumen` | Llenar `conversations.summary` (hoy siempre está vacío): resumir cuando la charla pase de 10 mensajes | Idea |
 | `catalogo` | Postgres como fuente de datos que cambian: precios, promociones, talleres especiales, fechas. Ver **Plan: catálogo y datos de alumnos** | **Prioridad alta** (después de `benchmark`) |
 | `alumnos` | Datos de cada alumno (membresía, pagos, contacto, evaluaciones, guías) y qué puede consultar el bot de ellos | Después de `catalogo` |
+| `nextcloud` | Ligar los archivos de Nextcloud (imágenes, videos, logos, carteles, documentos) con la base y poder enviarlos por WhatsApp/Telegram | Después de `alumnos` |
+| `admin` | Modo admin: el bot reconoce el número del dueño y acepta órdenes (consultas de alumnos, enviar archivos, guiones, tareas en Notion). Ver **Plan: modo admin** | Después de `nextcloud` (requiere `webhook-firma`) |
+| `webhook-firma` | Verificar la firma `X-Hub-Signature-256` de Meta en `/webhook` (hoy cualquiera con la URL de ngrok puede mandar un mensaje falso) | **Antes de `admin`**; es corta |
 | `handoff` | Que el bot avise a una persona cuando no sabe algo o el cliente quiere inscribirse | Idea |
 | `telegram-fix` | Depurar Telegram (solo toca `app/telegram_bot.py`) | Por iniciar |
 
@@ -69,6 +72,32 @@ Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de est
 - Evaluaciones, guías y notas internas: decidir por tabla qué es visible por chat y qué solo para el equipo.
 - Lo que se manda al LLM se queda en el servidor (Ollama local), pero se guarda en `messages`: no meter datos sensibles que no hagan falta.
 - Respaldos automáticos de Postgres (`pg_dump` diario) antes de guardar datos reales de alumnos.
+
+### Plan: archivos en Nextcloud
+
+- Los archivos viven en Nextcloud; Postgres solo guarda la **referencia**: tabla `archivos` (`ruta_nextcloud`, `tipo`, `titulo`, `etiquetas`, `evento_id` / `taller_id` / `alumno_id`, `publico`).
+- Acceso por **WebDAV** con un usuario/contraseña de aplicación de Nextcloud solo para el bot (en el `.env`, solo lectura salvo la carpeta donde el bot guarde lo que genere).
+- Para mandar un archivo: el bot lo descarga de Nextcloud y lo sube a WhatsApp (`/media`) o Telegram (`send_photo` / `send_document`). Límites de WhatsApp: imagen 5 MB, video 16 MB, documento 100 MB.
+- `publico = true`: cualquier cliente puede pedirlo (cartel de un evento, temario). `false`: solo en modo admin (evaluaciones, documentos de alumnos).
+- Más adelante: indexar los documentos de texto (PDF, docx) en el RAG, en otra colección.
+
+### Plan: modo admin
+
+**Quién es admin**
+- `ADMIN_WHATSAPP` y `ADMIN_TELEGRAM_ID` en el `.env`; se compara con el remitente **en el código**, nunca porque el mensaje diga "soy el admin".
+- El número es confiable solo si el webhook verifica la firma de Meta (rama `webhook-firma`); en Telegram el id de usuario lo pone Telegram y no se puede falsificar.
+- Riesgo que queda: alguien con tu teléfono desbloqueado o un robo de SIM. Mitigación: las acciones que **cambian o envían** cosas (crear tareas, mandar datos de alumnos a otro número) piden confirmación "¿Confirmas? sí/no"; las consultas no. Opcional después: un PIN para lo más sensible.
+- Se guarda un registro de cada orden de admin (`admin_log`: fecha, orden, resultado).
+
+**Cómo funciona**
+- Si el remitente es admin, se usa otro prompt y el LLM elige entre **herramientas fijas** (tool calling de Ollama), nunca SQL libre:
+  - `consultar_alumno(nombre)` → membresía, próxima fecha de pago, adeudo
+  - `pagos_proximos(dias)` → quién paga en los próximos días
+  - `enviar_archivo(descripcion)` → busca en `archivos` y te lo manda a ti
+  - `crear_tarea_notion(titulo, fecha, persona)` → API de Notion (token de integración en el `.env`)
+  - `guion_video(tema)` → genera un guion (para HyperFrames) y lo guarda en Nextcloud
+- Modelo: un 3B se equivoca eligiendo herramientas; para admin conviene un modelo más grande (o uno de API) aunque tarde más. Se mide en `benchmark`.
+- Recordatorios automáticos ("avísame cada lunes quién paga esta semana"): tarea programada que manda un mensaje al admin. Ojo: WhatsApp solo deja escribir libremente dentro de las 24 h desde tu último mensaje; fuera de eso hace falta una plantilla aprobada por Meta (Telegram no tiene esa limitación).
 
 ---
 
