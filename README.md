@@ -1,52 +1,144 @@
+# Chatbot Biaani (WhatsApp + Telegram)
 
-Para clonar este repo, en terminal:
+Asistente de la academia Biaani: contesta dudas de clientes por WhatsApp (Meta Cloud API) y Telegram con un LLM local (Ollama). Solo usa la información oficial de los `.md` del repo de conocimiento.
+
+---
+
+## 📍 Dónde estoy: rama `minirag`
+
+| | |
+|---|---|
+| **Objetivo** | Que el bot conteste con la información de los `.md` (mini RAG con Chroma) y dejar de ver mensajes "fantasma" en el webhook. |
+| **Estado** | Código listo. **Falta probarlo en el servidor** (RTX A400). |
+| **Siguiente paso** | Correr las 10 preguntas de prueba y revisar si contesta bien sin inventar. |
+| **Termina cuando** | Las 10 preguntas salen bien → Pull Request → merge a `main`. |
+
+### Pendientes de esta rama
+- [ ] Instalar `chromadb` y bajar `qwen3-embedding:0.6b` en el servidor
+- [ ] Arrancar y confirmar en consola: `RAG: reindexados 97 fragmentos`
+- [ ] Probar la búsqueda sola: `python -m app.rag "¿cuánto cuesta la membresía?"`
+- [ ] 10 preguntas reales por WhatsApp/Telegram con `qwen2.5:3b-instruct`
+- [ ] Regenerar `requirements.txt` en UTF-8 (ver abajo)
+- [ ] Después del merge: borrar `company_knowledge` y `app/services/company_cache.py` (ya no se usan)
+
+### Qué cambió en esta rama
+- **`app/rag.py`** (nuevo): parte cada `.md` por `###`, quita frontmatter y comentarios HTML, cambia `[COMPLETAR]` por "se confirma por WhatsApp" y guarda los fragmentos en Chroma. Por cada pregunta busca los 3 fragmentos más parecidos y solo esos van al LLM.
+- **`conocimiento/`** (submódulo): el repo `biaani-oax/biaani` con los `.md` de la academia.
+- **`app/api.py`**: la consola distingue **mensajes** de **estados** (`sent`, `delivered`, `read`), que eran los "fantasmas". Los mensajes de hace más de 10 min (los que Meta reintenta si el servidor estuvo apagado) se guardan pero no se contestan.
+- **`app/conversation.py`**: usa `rag.buscar()` en lugar de la caché de Postgres.
+- **`app/main.py`**: el chat de consola también usa el RAG (sirve para las 10 preguntas sin WhatsApp).
+- **`app/llm.py`**: `num_ctx` sube a 6144 para que quepan los fragmentos y el historial.
+
+---
+
+## 🗺️ Ramas (pendientes del proyecto)
+
+Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de este README.
+
+| Rama | Para qué | Estado |
+|---|---|---|
+| `minirag` | RAG con Chroma + webhook limpio | En pruebas |
+| `benchmark` | `scripts/benchmark.py`: comparar LLMs (qwen2.5:3b vs qwen3.5:2b) con las mismas preguntas | Por iniciar (después del merge de `minirag`) |
+| `telegram-fix` | Depurar Telegram (solo toca `app/telegram_bot.py`) | Por iniciar |
+
+> Regla: **máximo 2 ramas abiertas a la vez.** Las ramas nuevas salen de `main` ya actualizado.
+
+---
+
+## ⚙️ Instalación (Windows)
+
+```powershell
 gh auth login
-
-Después de logearse:
-gh repo clone biaani-oax/whatsapp-chatbot
-
-Depués entrar y crear entorno virtual:
+gh repo clone biaani-oax/whatsapp-chatbot -- --recurse-submodules
 cd whatsapp-chatbot
-Windows:
+
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
-
-Se verá (.venv) al inicio de cada comando. Ahora hacemos requirements.txt (con un upgrade pip antes):
 py -m pip install --upgrade pip
 py -m pip install -r requirements.txt
+py -m pip install chromadb
 
-Ahora nos aseguramos que ngrok esté corriendo:
-https://dashboard.ngrok.com/get-started/share-localhost
+ollama pull qwen2.5:3b-instruct
+ollama pull qwen3-embedding:0.6b
+```
 
-Ahí asegurarse que está el authtoken (en este caso me sale así, revisar en darle show)
-ngrok config add-authtoken 3LXO5HtYjQ0HxveChQEVZgy5tXy_6AtSMjkkyiCKQdVP4GGBj
-Ojo: no debe verse así!!: ngrok config add-authtoken $YOUR_AUTHTOKEN
-(puede que ya esté, saldrá un mensaje que ya se encuentra en ngrok.yml
+Si ya lo tenías clonado sin el submódulo: `git submodule update --init`
 
-Ahora, correr ngrok (pueden hacerlo en una nueva ventana de cmd, powershell está fallando!):
-ngrok http 8000 --url https://flaky-stout-cheesy.ngrok-free.dev
+### Archivo `.env` (en la raíz, nunca se sube)
 
-Hay que crear el archivo .env en raíz
-META_VERIFY_TOKEN=meta_verificacion_2026
-META_ACCESS_TOKEN="EL TOKEN GENERADO EN META"
-WHATSAPP_PHONE_NUMBER_ID=1421526587712629
-OLLAMA_MODEL=llama3.1:8b
+```
+META_VERIFY_TOKEN=elige_un_texto_secreto
+META_ACCESS_TOKEN=token_generado_en_meta
+WHATSAPP_PHONE_NUMBER_ID=id_del_numero_en_meta
+TELEGRAM_TOKEN=token_de_botfather
+DATABASE_URL=postgresql://usuario:clave@localhost:5432/biaani
+OLLAMA_MODEL=qwen2.5:3b-instruct
 
-Ahora ya se puede correr el uvicorn de fastapi:
-uvicorn app.api:app --reload --host 0.0.0.0 --port 8000
+# Opcionales (estos son los valores por defecto)
+EMBED_MODEL=qwen3-embedding:0.6b
+EMBED_NUM_GPU=0          # 0 = embeddings en CPU, deja la VRAM al LLM
+RAG_TOP_K=3              # fragmentos que se mandan al LLM
+MAX_EDAD_MENSAJE=600     # segundos; mensajes más viejos no se contestan
+```
 
-No se olvide de cambiar en llm.py:
-        options={
-            "temperature": 0.2,
-            "num_ctx": 8192,
-            "num_predict": 300
-        }
-    )
-Probar para que no alucine y responda rápido
-Además, cambiar el modelo en .env (al final) y en main:
-    parser.add_argument(
-        "--model",
-        type=str,
-        default="llama3.1:8b",
-        help="Modelo de Ollama que utilizará el chatbot"
-    )
+### Arrancar
+
+1. ngrok (en una ventana de **cmd**, PowerShell falla). El authtoken va en tu `ngrok.yml`, **nunca en este README**:
+   ```
+   ngrok http 8000 --url https://flaky-stout-cheesy.ngrok-free.dev
+   ```
+2. Servidor:
+   ```powershell
+   uvicorn app.api:app --reload --host 0.0.0.0 --port 8000
+   ```
+3. Probar sin WhatsApp ni Postgres: `python -m app.main` (chat en consola, ya usa el RAG)
+
+> Solo puede correr **un** servidor a la vez: Telegram no permite dos procesos con el mismo token y Meta manda el webhook a una sola URL.
+
+---
+
+## 📚 Actualizar la información de la academia
+
+Los `.md` **se editan en su propio repo** (`biaani-oax/biaani`), nunca dentro de `conocimiento/`.
+
+```powershell
+# 1. Editar y hacer push en el repo biaani
+# 2. Aquí, traer la versión nueva:
+git submodule update --remote conocimiento
+git add conocimiento
+git commit -m "Actualiza conocimiento"
+git push
+# 3. En el servidor:
+git pull
+git submodule update --init
+# 4. Reiniciar uvicorn: si los md cambiaron, se reindexan solos
+```
+
+Herramientas del RAG:
+```powershell
+python -m app.rag                 # lista los fragmentos que se van a indexar
+python -m app.rag --reindex       # fuerza reindexar
+python -m app.rag "tu pregunta"   # muestra qué fragmentos encuentra
+```
+
+---
+
+## 🧰 Notas
+
+- **`requirements.txt` en UTF-8**: PowerShell lo guarda en UTF-16 y git lo trata como binario. Regenerarlo así:
+  ```powershell
+  py -m pip freeze | Out-File -Encoding utf8 requirements.txt
+  ```
+- **Estructura**
+  ```
+  app/
+    api.py            FastAPI: webhook de WhatsApp + arranque de Telegram
+    telegram_bot.py   Bot de Telegram (polling)
+    conversation.py   Guarda mensajes en Postgres, busca en el RAG y llama al LLM
+    rag.py            Indexado y búsqueda en Chroma
+    llm.py            Prompt del sistema + llamada a Ollama
+    main.py           Chat de prueba en consola
+    database/         Conexión e inicialización de Postgres
+  conocimiento/       Submódulo con los .md de la academia
+  sql/                Esquema y datos iniciales
+  ```

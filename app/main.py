@@ -2,6 +2,7 @@
 import argparse
 
 from app.llm import generate_response, OLLAMA_MODEL
+from app import rag
 
 
 def main():
@@ -44,7 +45,8 @@ def main():
                 "content": user_input
             })
 
-            answer = generate_response(messages, model)
+            contexto = rag.buscar(user_input)
+            answer = generate_response(messages, model, contexto)
 
             messages.append({
                 "role": "assistant",
