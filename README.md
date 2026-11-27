@@ -43,10 +43,32 @@ Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de est
 | `minirag` | RAG con Chroma + webhook limpio | En pruebas |
 | `benchmark` | `scripts/benchmark.py`: las 10 preguntas de prueba en un archivo, correrlas contra varios LLMs y prompts, y guardar respuestas + tiempos para comparar | Por iniciar (después del merge de `minirag`) |
 | `resumen` | Llenar `conversations.summary` (hoy siempre está vacío): resumir cuando la charla pase de 10 mensajes | Idea |
+| `catalogo` | Postgres como fuente de datos que cambian: precios, promociones, talleres especiales, fechas. Ver **Plan: catálogo y datos de alumnos** | **Prioridad alta** (después de `benchmark`) |
+| `alumnos` | Datos de cada alumno (membresía, pagos, contacto, evaluaciones, guías) y qué puede consultar el bot de ellos | Después de `catalogo` |
 | `handoff` | Que el bot avise a una persona cuando no sabe algo o el cliente quiere inscribirse | Idea |
 | `telegram-fix` | Depurar Telegram (solo toca `app/telegram_bot.py`) | Por iniciar |
 
 > Regla: **máximo 2 ramas abiertas a la vez.** Las ramas nuevas salen de `main` ya actualizado.
+
+### Plan: catálogo y datos de alumnos
+
+**Reparto de la información**
+- **`.md` (RAG)**: lo que casi no cambia y se explica con texto: qué es Biaani, metodología, descripción de cada taller, reglas, preguntas frecuentes.
+- **Postgres**: lo que cambia seguido o es por persona: precios, promociones con vigencia, fechas y cupo de talleres especiales, membresías, pagos, evaluaciones.
+- En los `.md`, el precio se deja como referencia ("ver precio vigente") para que no haya dos versiones del mismo dato.
+
+**Cómo llega al bot (catálogo)**
+- Tablas `productos` / `servicios` / `promociones` con `activo`, `vigente_desde`, `vigente_hasta`.
+- El bot **no escribe SQL**: unas funciones fijas en Python (`precio_de(...)`, `promociones_vigentes()`, `proximos_talleres()`) arman un bloque `<catalogo_vigente>` que se agrega al prompt junto con los fragmentos del RAG.
+- Caché en memoria de pocos minutos (o recargar al cambiar algo) para no consultar la base en cada mensaje.
+- Editar precios: al principio directo en la base (DBeaver/pgAdmin); después, un panel admin sencillo.
+
+**Datos de alumnos: reglas de acceso (antes de escribir código)**
+- El bot se conecta con un **usuario de Postgres de solo lectura** (`biaani_bot`) con `GRANT SELECT` solo en las tablas o vistas que necesita. La cuenta admin nunca va en el `.env` del bot.
+- Un usuario solo puede ver **sus propios** datos: se filtra por el número de WhatsApp o el id de Telegram de quien escribe, en el código, nunca porque el LLM lo pida. Hay que ligar `users` (plataforma) con `alumnos` (un tutor puede tener varios hijos).
+- Evaluaciones, guías y notas internas: decidir por tabla qué es visible por chat y qué solo para el equipo.
+- Lo que se manda al LLM se queda en el servidor (Ollama local), pero se guarda en `messages`: no meter datos sensibles que no hagan falta.
+- Respaldos automáticos de Postgres (`pg_dump` diario) antes de guardar datos reales de alumnos.
 
 ---
 
