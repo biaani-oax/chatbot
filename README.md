@@ -14,11 +14,10 @@ Asistente de la academia Biaani: contesta dudas de clientes por WhatsApp (Meta C
 | **Termina cuando** | Las 10 preguntas salen bien → Pull Request → merge a `main`. |
 
 ### Pendientes de esta rama
-- [ ] Instalar `chromadb` y bajar `qwen3-embedding:0.6b` en el servidor
+- [ ] `pip install -r requirements.txt` (ya incluye `chromadb`) y bajar `qwen3-embedding:0.6b`
 - [ ] Arrancar y confirmar en consola: `RAG: reindexados 97 fragmentos`
 - [ ] Probar la búsqueda sola: `python -m app.rag "¿cuánto cuesta la membresía?"`
 - [ ] 10 preguntas reales por WhatsApp/Telegram con `qwen2.5:3b-instruct`
-- [ ] Regenerar `requirements.txt` en UTF-8 (ver abajo)
 - [ ] Después del merge: borrar `company_knowledge` y `app/services/company_cache.py` (ya no se usan)
 
 ### Qué cambió en esta rama
@@ -56,7 +55,6 @@ py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 py -m pip install --upgrade pip
 py -m pip install -r requirements.txt
-py -m pip install chromadb
 
 ollama pull qwen2.5:3b-instruct
 ollama pull qwen3-embedding:0.6b
@@ -125,7 +123,7 @@ python -m app.rag "tu pregunta"   # muestra qué fragmentos encuentra
 
 ## 🧰 Notas
 
-- **`requirements.txt` en UTF-8**: PowerShell lo guarda en UTF-16 y git lo trata como binario. Regenerarlo así:
+- **Dependencias**: siempre `py -m pip install -r requirements.txt` después de cambiar de rama. Si agregas una librería, regístrala así (en UTF-8; PowerShell por defecto guarda UTF-16 y git lo trata como binario):
   ```powershell
   py -m pip freeze | Out-File -Encoding utf8 requirements.txt
   ```
