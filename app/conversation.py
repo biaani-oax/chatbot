@@ -110,8 +110,12 @@ async def process_incoming_message(
         for row in reversed(rows)
     ]
 
-    # 5. Recuperar SOLO los fragmentos relevantes a la pregunta (RAG)
-    company_context = await asyncio.to_thread(rag.buscar, text)
+    # 5. Recuperar SOLO los fragmentos relevantes a la pregunta (RAG).
+    #    Se busca con la pregunta anterior + la actual para que un seguimiento
+    #    como "¿y cuánto cuesta?" encuentre el taller del que se venía hablando.
+    anteriores = [m["content"] for m in messages[:-1] if m["role"] == "user"]
+    consulta = "\n".join(anteriores[-1:] + [text])
+    company_context = await asyncio.to_thread(rag.buscar, consulta)
 
     # 6. Generar respuesta sin bloquear el event loop
     respuesta = await asyncio.to_thread(

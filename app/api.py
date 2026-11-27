@@ -28,7 +28,7 @@ PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
 GRAPH_VERSION = os.getenv("GRAPH_VERSION", "v26.0")
 
 # Meta reintenta entregar webhooks hasta por días si el servidor estaba apagado.
-# Mensajes más viejos que esto se guardan pero NO se contestan (evita respuestas "fantasma").
+# Mensajes más viejos que esto se ignoran (ni se guardan ni se contestan) (evita respuestas "fantasma").
 MAX_EDAD_MENSAJE = int(os.getenv("MAX_EDAD_MENSAJE", "600"))  # segundos
 # ==========================================
 # INICIALIZACIÓN DE TELEGRAM

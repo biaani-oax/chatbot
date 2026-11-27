@@ -27,15 +27,18 @@ async def main():
             for tabla in tablas:
                 print("-", tabla["table_name"])
 
-            conocimiento = await conn.fetch(
-                "SELECT knowledge_key, content "
-                "FROM company_knowledge;"
+            conteo = await conn.fetchrow("""
+                SELECT
+                    (SELECT COUNT(*) FROM users) AS usuarios,
+                    (SELECT COUNT(*) FROM conversations) AS conversaciones,
+                    (SELECT COUNT(*) FROM messages) AS mensajes;
+            """)
+
+            print(
+                f"\nUsuarios: {conteo['usuarios']}  "
+                f"Conversaciones: {conteo['conversaciones']}  "
+                f"Mensajes: {conteo['mensajes']}"
             )
-
-            print("\nConocimiento empresarial:")
-
-            for item in conocimiento:
-                print(f"{item['knowledge_key']}: {item['content']}")
 
     except Exception as e:
         print("\nError durante la prueba:", e)

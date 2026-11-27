@@ -28,6 +28,10 @@ EMBED_MODEL = os.getenv("EMBED_MODEL", "qwen3-embedding:0.6b")
 # "0" = el embedder corre en CPU y deja la VRAM libre para el modelo de chat
 EMBED_NUM_GPU = os.getenv("EMBED_NUM_GPU", "0")
 TOP_K = int(os.getenv("RAG_TOP_K", "3"))
+# Distancia coseno máxima (0 = idéntico, 2 = opuesto). Fragmentos más lejanos
+# se descartan para no meterle ruido al LLM ante un "hola" o "gracias".
+# Calíbralo con:  python -m app.rag "tu pregunta"  (muestra la distancia)
+MAX_DIST = float(os.getenv("RAG_MAX_DIST", "1.0"))
 COLLECTION = "biaani"
 
 # Qwen3-Embedding rinde mejor si la PREGUNTA lleva instrucción (los documentos no)
@@ -109,8 +113,9 @@ def huella(fragmentos: list[dict]) -> str:
 # 2. EMBEDDINGS (Ollama) + CHROMA
 # ==========================================
 def embed(textos: list[str]) -> list[list[float]]:
-    import ollama
-    r = ollama.embed(
+    from app.llm import cliente, OLLAMA_KEEP_ALIVE
+    r = cliente.embed(
+        keep_alive=OLLAMA_KEEP_ALIVE,
         model=EMBED_MODEL,
         input=textos,
         options={"num_gpu": int(EMBED_NUM_GPU)} if EMBED_NUM_GPU != "" else None,
@@ -152,20 +157,26 @@ def indexar(forzar: bool = False):
     print(f"RAG: reindexados {len(fragmentos)} fragmentos de {KNOWLEDGE_DIR.name}/.")
 
 
-def buscar(pregunta: str, k: int = TOP_K) -> dict:
-    """
-    Devuelve los k fragmentos más parecidos con la MISMA forma que usaba
-    company_cache ({clave: {category, content}}), así llm.py no cambia.
-    """
+def buscar_con_distancia(pregunta: str, k: int = TOP_K) -> list[tuple[float, str, dict]]:
     if _collection is None:
         indexar()
     r = _collection.query(
         query_embeddings=embed([QUERY_PREFIX + pregunta]),
-        n_results=k,
+        n_results=min(k, _collection.count()),
     )
+    return list(zip(r["distances"][0], r["documents"][0], r["metadatas"][0]))
+
+
+def buscar(pregunta: str, k: int = TOP_K) -> dict:
+    """
+    Devuelve los k fragmentos más parecidos (y más cercanos que MAX_DIST)
+    como {"archivo > titulo": {category, content}}.
+    La llave incluye el archivo: dos .md pueden tener el mismo "### Precio".
+    """
     return {
-        meta["titulo"]: {"category": meta["archivo"], "content": doc}
-        for doc, meta in zip(r["documents"][0], r["metadatas"][0])
+        f"{meta['archivo']} > {meta['titulo']}": {"category": meta["archivo"], "content": doc}
+        for dist, doc, meta in buscar_con_distancia(pregunta, k)
+        if dist <= MAX_DIST
     }
 
 
@@ -175,8 +186,10 @@ if __name__ == "__main__":
     if "--reindex" in sys.argv:
         indexar(forzar=True)
     elif len(sys.argv) > 1:
-        for titulo, item in buscar(" ".join(sys.argv[1:])).items():
-            print(f"\n--- [{item['category']}] {titulo}\n{item['content'][:300]}")
+        for dist, doc, meta in buscar_con_distancia(" ".join(sys.argv[1:])):
+            marca = "OK " if dist <= MAX_DIST else "-- "
+            print(f"\n{marca}dist={dist:.3f} [{meta['archivo']}] {meta['titulo']}\n{doc[:300]}")
+        print(f"\n(Se usan los marcados OK: RAG_MAX_DIST={MAX_DIST})")
     else:
         for f in cargar_fragmentos():
             print(f"{f['id']:32} {len(f['texto']):5} chars  {f['titulo']}")

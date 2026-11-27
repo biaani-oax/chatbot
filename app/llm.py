@@ -1,31 +1,49 @@
 import os
-import ollama
 
+import ollama
 from dotenv import load_dotenv
 
 load_dotenv()
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")
+# Cuánto tiempo Ollama mantiene el modelo cargado en VRAM entre mensajes.
+# Con el default (5 min) la primera respuesta tras un rato sin mensajes tarda más.
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
+
+# Un solo cliente; lee OLLAMA_HOST del .env (default http://localhost:11434)
+cliente = ollama.Client(host=os.getenv("OLLAMA_HOST") or None)
 
 
-SYSTEM_PROMPT = """
-Eres el asistente virtual de Biaani, un centro STEM Maker.
+# Reglas cortas y concretas: los modelos chicos (2-3B) siguen mejor
+# una lista numerada que un párrafo.
+SYSTEM_PROMPT = """Eres el asistente de Biaani STEAM Maker Space (Oaxaca) y atiendes por WhatsApp y Telegram.
 
-Tu función es orientar a los usuarios sobre los servicios,
-talleres, actividades y funcionamiento de la academia.
+Reglas:
+1. Responde SOLO con la información de <informacion_oficial>. Si el dato no está ahí, dilo y ofrece que una persona del equipo lo confirma por WhatsApp. Nunca inventes precios, horarios, fechas, edades, direcciones ni políticas.
+2. Si un dato dice "Dato pendiente", explica que se confirma con el equipo.
+3. Máximo 3 o 4 frases. Tono cálido y directo, en español, tuteando.
+4. Es un chat: sin títulos, sin tablas, sin markdown. Usa viñetas con "-" solo si listas 3 o más cosas.
+5. No menciones "el contexto", "los documentos" ni que eres un modelo de lenguaje.
+6. Si la pregunta no tiene que ver con Biaani, responde amablemente que solo puedes ayudar con temas de la academia.
+7. Si el usuario solo saluda, salúdalo y pregúntale en qué le ayudas."""
 
-Responde en español, de forma breve, clara, amable y precisa.
 
-Utiliza la información oficial proporcionada en el contexto
-empresarial y el historial de la conversación.
+def armar_contexto(company_context: dict | None, conversation_summary: str = "") -> str:
+    partes = []
 
-No inventes horarios, precios, servicios, ubicaciones ni políticas.
+    if company_context:
+        bloques = "\n\n".join(item["content"] for item in company_context.values())
+        partes.append(f"<informacion_oficial>\n{bloques}\n</informacion_oficial>")
+    else:
+        partes.append(
+            "<informacion_oficial>\n(No se encontró información relacionada con esta pregunta.)\n"
+            "</informacion_oficial>"
+        )
 
-Si no tienes información suficiente para responder,
-indica claramente que no cuentas con ese dato.
+    if conversation_summary:
+        partes.append(f"<resumen_conversacion>\n{conversation_summary}\n</resumen_conversacion>")
 
-Procura responder de forma breve y directa.
-"""
+    return "\n\n".join(partes)
 
 
 def generate_response(
@@ -35,45 +53,22 @@ def generate_response(
     conversation_summary: str = ""
 ) -> str:
 
-    model = model or OLLAMA_MODEL
-
-    # Construir el contexto empresarial
-    context_text = ""
-
-    if company_context:
-        context_text += "\n\nINFORMACIÓN OFICIAL DE BIAANI:\n"
-
-        for key, item in company_context.items():
-            context_text += (
-                f"\nCategoría: {item['category']}"
-                f"\nTema: {key}"
-                f"\nInformación: {item['content']}\n"
-            )
-
-    # Incorporar resumen si existe
-    if conversation_summary:
-        context_text += (
-            "\n\nRESUMEN DE LA CONVERSACIÓN ANTERIOR:\n"
-            + conversation_summary
-        )
-
     system_message = {
         "role": "system",
-        "content": SYSTEM_PROMPT + context_text
+        "content": SYSTEM_PROMPT + "\n\n" + armar_contexto(company_context, conversation_summary),
     }
 
-    response = ollama.chat(
-        model=model,
-        messages=[
-            system_message,
-            *messages
-        ],
+    response = cliente.chat(
+        model=model or OLLAMA_MODEL,
+        messages=[system_message, *messages],
         think=False,
+        keep_alive=OLLAMA_KEEP_ALIVE,
         options={
             "temperature": 0.2,
             "num_ctx": 6144,
-            "num_predict": 200
-        }
+            # Holgura para no cortar a media frase; la brevedad la pide el prompt
+            "num_predict": 300,
+        },
     )
 
-    return response["message"]["content"]
+    return response["message"]["content"].strip()
