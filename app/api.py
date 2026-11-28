@@ -1,4 +1,5 @@
 import os
+import time
 import asyncio
 import httpx
 
@@ -14,7 +15,7 @@ from app.telegram_bot import construir_app
 
 from app.database.connection import connect_db, close_db
 from app.database.initialize import initialize_database
-from app.services.company_cache import load_company_cache
+from app import rag
 
 from app.conversation import process_incoming_message
 # ==========================================
@@ -26,7 +27,9 @@ PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
 
 GRAPH_VERSION = os.getenv("GRAPH_VERSION", "v26.0")
 
-VISTOS = set()  # ids de mensajes ya atendidos (suficiente para la demo)
+# Meta reintenta entregar webhooks hasta por días si el servidor estaba apagado.
+# Mensajes más viejos que esto se ignoran (ni se guardan ni se contestan) (evita respuestas "fantasma").
+MAX_EDAD_MENSAJE = int(os.getenv("MAX_EDAD_MENSAJE", "600"))  # segundos
 # ==========================================
 # INICIALIZACIÓN DE TELEGRAM
 # ==========================================
@@ -40,8 +43,8 @@ async def lifespan(app: FastAPI):
         # 2. Inicializar tablas y datos
         await initialize_database()
 
-        # 3. Cargar información de Biaani en RAM
-        await load_company_cache()
+        # 3. Indexar los md del submódulo en Chroma (solo si cambiaron)
+        await asyncio.to_thread(rag.indexar)
 
         # 4. Iniciar Telegram
         tg = construir_app()
@@ -133,6 +136,11 @@ async def procesar(data: dict):
                 if not numero or not texto or not message_id:
                     continue
 
+                edad = time.time() - int(msg.get("timestamp", time.time()))
+                if edad > MAX_EDAD_MENSAJE:
+                    print(f"[WA] Mensaje atrasado ({int(edad)} s) de {numero}, no se contesta: {texto[:40]!r}")
+                    continue
+
                 try:
 
                     respuesta = await process_incoming_message(
@@ -181,7 +189,24 @@ async def verify_webhook(request: Request):
 @app.post("/webhook")
 async def receive_webhook(request: Request, background: BackgroundTasks):
     data = await request.json()
-    print("\nEvento recibido:", data)
+    describir_evento(data)
     background.add_task(procesar, data)
     return {"status": "received"}
+
+
+def describir_evento(data: dict):
+    """
+    Meta manda un webhook por cada MENSAJE entrante y además uno por cada
+    ESTADO de los mensajes que envía el bot (sent, delivered, read, failed).
+    Esos estados son los "fantasmas" que se ven en ngrok: no son mensajes.
+    """
+    for entry in data.get("entry", []):
+        for change in entry.get("changes", []):
+            value = change.get("value", {})
+            for m in value.get("messages", []):
+                print(f"[WA] Mensaje {m.get('type')} de {m.get('from')} id={m.get('id', '')[-8:]}")
+            for st in value.get("statuses", []):
+                print(f"[WA]   estado '{st.get('status')}' de mensaje enviado id={st.get('id', '')[-8:]}")
+                if st.get("status") == "failed":
+                    print("[WA]   ERROR de envío:", st.get("errors"))
 

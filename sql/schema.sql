@@ -34,15 +34,9 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_conversation_date
 ON messages (conversation_id, created_at DESC);
 
--- Información estática de Biaani
-CREATE TABLE IF NOT EXISTS company_knowledge (
-    id BIGSERIAL PRIMARY KEY,
-    knowledge_key VARCHAR(150) NOT NULL UNIQUE,
-    category VARCHAR(100) NOT NULL,
-    content TEXT NOT NULL,
-    is_active BOOLEAN NOT NULL DEFAULT TRUE,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
+-- (company_knowledge ya no se usa: el conocimiento vive en conocimiento/*.md.
+--  Si existe en tu base no estorba; bórrala con: DROP TABLE company_knowledge;)
+
 -- Identificador del mensaje original de WhatsApp o Telegram
 ALTER TABLE messages
 ADD COLUMN IF NOT EXISTS platform_message_id VARCHAR(200);
