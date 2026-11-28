@@ -134,13 +134,22 @@ def indexar(forzar: bool = False):
 
     try:
         actual = client.get_collection(COLLECTION, embedding_function=None)
-        if not forzar and actual.metadata.get("huella") == firma:
+        # count() también se compara: si un indexado anterior falló a medias
+        # (p. ej. Ollama caído), la colección queda vacía con la huella correcta.
+        if (not forzar and actual.metadata.get("huella") == firma
+                and actual.count() == len(fragmentos)):
             _collection = actual
             print(f"RAG: índice al día ({actual.count()} fragmentos).")
             return
         client.delete_collection(COLLECTION)
     except Exception:
         pass  # no existía
+
+    if not fragmentos:
+        raise RuntimeError(f"No hay fragmentos '###' en {KNOWLEDGE_DIR}.")
+    # Embeddings ANTES de crear la colección: si Ollama falla, no queda
+    # una colección vacía que luego parezca "al día".
+    vectores = embed([f["texto"] for f in fragmentos])
 
     col = client.create_collection(
         COLLECTION,
@@ -150,7 +159,7 @@ def indexar(forzar: bool = False):
     col.add(
         ids=[f["id"] for f in fragmentos],
         documents=[f["texto"] for f in fragmentos],
-        embeddings=embed([f["texto"] for f in fragmentos]),
+        embeddings=vectores,
         metadatas=[{"archivo": f["archivo"], "titulo": f["titulo"]} for f in fragmentos],
     )
     _collection = col
@@ -160,6 +169,8 @@ def indexar(forzar: bool = False):
 def buscar_con_distancia(pregunta: str, k: int = TOP_K) -> list[tuple[float, str, dict]]:
     if _collection is None:
         indexar()
+    if _collection.count() == 0:
+        return []
     r = _collection.query(
         query_embeddings=embed([QUERY_PREFIX + pregunta]),
         n_results=min(k, _collection.count()),
