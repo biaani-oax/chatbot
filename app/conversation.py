@@ -1,11 +1,13 @@
 import asyncio
+import os
 
 from app.database.connection import get_pool
 from app import rag
 from app.llm import generate_response, OLLAMA_MODEL
 
 
-MAX_HISTORY_MESSAGES = 10
+# Mensajes (usuario + bot) que se le pasan al LLM como memoria de la conversación
+MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "20"))
 
 
 async def process_incoming_message(
