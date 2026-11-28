@@ -1,4 +1,5 @@
 import os
+import time
 
 import ollama
 from dotenv import load_dotenv
@@ -9,6 +10,10 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")
 # Cuánto tiempo Ollama mantiene el modelo cargado en VRAM entre mensajes.
 # Con el default (5 min) la primera respuesta tras un rato sin mensajes tarda más.
 OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
+
+# Qué se imprime de cada llamada al LLM (se ve en journalctl -u biaani-bot -f):
+#   0 = nada · 1 = resumen (rol, largo y inicio de cada mensaje) · 2 = TODO el texto
+LOG_LLM = int(os.getenv("LOG_LLM", "1"))
 
 # Un solo cliente; lee OLLAMA_HOST del .env (default http://localhost:11434)
 cliente = ollama.Client(host=os.getenv("OLLAMA_HOST") or None)
@@ -25,7 +30,7 @@ Reglas:
 4. Máximo 3 o 4 frases. Tono cálido y directo, en español, tuteando.
 5. Es un chat: sin títulos, sin tablas, sin markdown. Usa viñetas con "-" solo si listas 3 o más cosas.
 6. No menciones "el contexto", "los documentos" ni que eres un modelo de lenguaje.
-7. Si la pregunta no tiene que ver con Biaani, responde amablemente que solo puedes ayudar con temas de la academia.
+7. Si la pregunta no tiene que ver con Biaani ni con esta conversación, responde amablemente que solo puedes ayudar con temas de la academia. Preguntas sobre lo que el usuario te dijo antes ("¿cómo me llamo?") SÍ se contestan.
 8. Si el usuario solo saluda, salúdalo y pregúntale en qué le ayudas."""
 
 
@@ -59,9 +64,13 @@ def generate_response(
         "content": SYSTEM_PROMPT + "\n\n" + armar_contexto(company_context, conversation_summary),
     }
 
+    enviados = [system_message, *messages]
+    log_entrada(model or OLLAMA_MODEL, enviados, company_context)
+    t0 = time.perf_counter()
+
     response = cliente.chat(
         model=model or OLLAMA_MODEL,
-        messages=[system_message, *messages],
+        messages=enviados,
         think=False,
         keep_alive=OLLAMA_KEEP_ALIVE,
         options={
@@ -72,4 +81,41 @@ def generate_response(
         },
     )
 
-    return response["message"]["content"].strip()
+    respuesta = response["message"]["content"].strip()
+    log_salida(respuesta, response, time.perf_counter() - t0)
+    return respuesta
+
+
+# ==========================================
+# LOGS
+# ==========================================
+def _corto(texto: str, n: int = 90) -> str:
+    texto = texto.replace("\n", " ⏎ ")
+    return texto if len(texto) <= n else texto[:n] + "…"
+
+
+def log_entrada(modelo: str, enviados: list, company_context: dict | None):
+    if not LOG_LLM:
+        return
+    print(f"\n[LLM] ──── entrada → {modelo} · {len(enviados)} mensajes "
+          f"(1 system + {len(enviados) - 1} de historial/pregunta)")
+    if company_context:
+        print(f"[LLM] fragmentos RAG: {' | '.join(company_context)}")
+    else:
+        print("[LLM] fragmentos RAG: ninguno")
+    for i, m in enumerate(enviados):
+        contenido = m.get("content") or ""
+        vacio = "  ⚠ VACÍO" if not contenido.strip() else ""
+        if LOG_LLM >= 2:
+            print(f"[LLM] [{i}] {m['role']} ({len(contenido)} chars){vacio}:\n{contenido}\n")
+        else:
+            muestra = "(reglas + contexto)" if m["role"] == "system" else _corto(contenido)
+            print(f"[LLM] [{i}] {m['role']:9} {len(contenido):5} chars{vacio}  {muestra}")
+
+
+def log_salida(respuesta: str, r, segundos: float):
+    if not LOG_LLM:
+        return
+    print(f"[LLM] ──── salida en {segundos:.2f} s · leyó {r.get('prompt_eval_count')} tokens, "
+          f"generó {r.get('eval_count')} tokens")
+    print(f"[LLM] respuesta: {respuesta if LOG_LLM >= 2 else _corto(respuesta, 200)}")
