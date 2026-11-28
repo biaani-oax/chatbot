@@ -7,7 +7,7 @@ from app.llm import generate_response, OLLAMA_MODEL
 
 
 # Mensajes (usuario + bot) que se le pasan al LLM como memoria de la conversación
-MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "20"))
+MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "10"))
 
 
 async def process_incoming_message(

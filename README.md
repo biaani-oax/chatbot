@@ -150,7 +150,7 @@ OLLAMA_HOST=http://localhost:11434
 OLLAMA_KEEP_ALIVE=30m    # tiempo que el modelo se queda en VRAM sin mensajes
 EMBED_MODEL=qwen3-embedding:0.6b
 EMBED_NUM_GPU=           # vacío = GPU (default); 0 = forzar CPU
-MAX_HISTORY_MESSAGES=20  # mensajes previos que recuerda el bot
+MAX_HISTORY_MESSAGES=10  # mensajes previos (usuario + bot) que se mandan al LLM
 RAG_TOP_K=3              # fragmentos que se mandan al LLM
 RAG_MAX_DIST=1.0         # descarta fragmentos más lejanos (0 = idéntico); calibrar
 MAX_EDAD_MENSAJE=600     # segundos; mensajes más viejos no se contestan
