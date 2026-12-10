@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from app.database.connection import get_pool
@@ -15,4 +16,4 @@ async def initialize_database():
         async with conn.transaction():
             await conn.execute(schema_sql)
 
-    print("Base de datos inicializada correctamente.")
+    logging.getLogger("biaani.db").info("Base de datos inicializada correctamente.")

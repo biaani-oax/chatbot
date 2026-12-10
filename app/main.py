@@ -1,6 +1,7 @@
 
 import argparse
 
+from app.logs import configurar_logs
 from app.llm import generate_response, OLLAMA_MODEL
 from app import rag
 
@@ -19,6 +20,7 @@ def main():
     )
 
     args = parser.parse_args()
+    configurar_logs()
 
     model = args.model
     messages = []
