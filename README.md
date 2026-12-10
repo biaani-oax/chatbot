@@ -4,33 +4,26 @@ Asistente de la academia Biaani: contesta dudas de clientes por WhatsApp (Meta C
 
 ---
 
-## 📍 Dónde estoy: rama `minirag`
+## 📍 Dónde estoy: rama `tailscale-systemd`
 
 | | |
 |---|---|
-| **Objetivo** | Que el bot conteste con la información de los `.md` (mini RAG con Chroma) y dejar de ver mensajes "fantasma" en el webhook. |
-| **Estado** | Código listo. **Falta probarlo en el servidor** (RTX A400). |
-| **Siguiente paso** | Correr las 10 preguntas de prueba y revisar si contesta bien sin inventar. |
-| **Termina cuando** | Las 10 preguntas salen bien → Pull Request → merge a `main` → borrar la rama → actualizar la tabla de ramas. |
+| **Objetivo** | Quitar ngrok: exponer el webhook con **Tailscale Funnel** y correr el bot como **servicio systemd** (arranca solo, se reinicia si falla). |
+| **Estado** | Archivo de servicio listo y rama al día con `main` (incluye el script de la base). Falta instalar en el servidor y cambiar la URL del webhook en Meta. |
+| **Termina cuando** | WhatsApp y Telegram contestan con el servicio activo, después de un `sudo reboot` sin tocar nada → PR → merge. |
 
 ### Pendientes de esta rama
-- [ ] `pip install -r requirements.txt` (ya incluye `chromadb`) y bajar `qwen3-embedding:0.6b`
-- [ ] Arrancar y confirmar en consola: `RAG: reindexados 97 fragmentos`
-- [ ] Probar la búsqueda sola: `python -m app.rag "¿cuánto cuesta la membresía?"`
-- [ ] Calibrar `RAG_MAX_DIST`: con `python -m app.rag "pregunta"` ver la distancia de los fragmentos buenos vs. un "hola"
-- [ ] 10 preguntas reales por WhatsApp/Telegram con `qwen2.5:3b-instruct` (incluir 2 de seguimiento, tipo "¿y cuánto cuesta?", y 2 fuera de tema)
-- [x] ~~Borrar `company_knowledge` y `company_cache.py`~~ (hecho; en la base puedes correr `DROP TABLE company_knowledge;`)
+- [ ] Activar Funnel en la consola de Tailscale (ver **Exponer el webhook**)
+- [ ] `tailscale funnel --bg 8000` y abrir `https://<tu-maquina>.<tailnet>.ts.net/` en el navegador del celular (fuera de la tailnet)
+- [ ] Instalar el servicio (ver **Servicio**) y detener el uvicorn manual
+- [ ] Cambiar la URL del webhook en Meta y verificar
+- [ ] Mensaje de prueba por WhatsApp y Telegram
+- [ ] `sudo reboot` y confirmar que todo vuelve solo
+- [ ] Apagar/borrar ngrok
 
-### Qué cambió en esta rama
-- **`app/rag.py`** (nuevo): parte cada `.md` por `###`, quita frontmatter y comentarios HTML, cambia `[COMPLETAR]` por "se confirma por WhatsApp" y guarda los fragmentos en Chroma. Por cada pregunta busca los 3 fragmentos más parecidos y solo esos van al LLM.
-- **`conocimiento/`** (submódulo): el repo `biaani-oax/biaani` con los `.md` de la academia.
-- **`app/api.py`**: la consola distingue **mensajes** de **estados** (`sent`, `delivered`, `read`), que eran los "fantasmas". Los mensajes de hace más de 10 min (los que Meta reintenta si el servidor estuvo apagado) se guardan pero no se contestan.
-- **`app/conversation.py`**: usa `rag.buscar()` en lugar de la caché de Postgres.
-- **`app/main.py`**: el chat de consola también usa el RAG (sirve para las 10 preguntas sin WhatsApp).
-- **`app/llm.py`**: prompt del sistema reescrito como reglas numeradas (los modelos de 3B las siguen mejor), formato de chat sin markdown, qué hacer si falta un dato o la pregunta no es de Biaani. Los fragmentos van dentro de `<informacion_oficial>`. Un solo `ollama.Client` que lee `OLLAMA_HOST`; `keep_alive=30m` para que el modelo no se descargue entre mensajes. `num_ctx` 6144, `num_predict` 300.
-- **`app/rag.py`**: la llave de cada fragmento es `archivo > título` (antes dos `### Precio` de distintos md se pisaban). Descarta fragmentos más lejanos que `RAG_MAX_DIST`. `python -m app.rag "pregunta"` muestra la distancia.
-- **`app/conversation.py`**: busca en el RAG con la pregunta anterior + la actual, para que los seguimientos encuentren el tema.
-- **Postgres**: se quitaron `company_knowledge`, `sql/seed.sql` y `app/services/company_cache.py`. Postgres queda solo para usuarios, conversaciones y mensajes.
+### Qué cambia
+- **`deploy/biaani-bot.service`** (nuevo): unidad de systemd. Uvicorn escucha solo en `127.0.0.1:8000`, sin `--reload`.
+- **README**: Tailscale Funnel en lugar de ngrok, y cómo manejar el servicio.
 
 ---
 
@@ -40,14 +33,16 @@ Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de est
 
 | Rama | Para qué | Estado |
 |---|---|---|
-| `minirag` | RAG con Chroma + webhook limpio | En pruebas |
+| `minirag` | RAG con Chroma + webhook limpio | ✅ En `main` (PR #1) |
+| `instalacion-base-datos` | Script `python -m app.database.setup` y base `biaani_chatbot` | ✅ En `main` (PR #2) |
+| `tailscale-systemd` | Funnel en lugar de ngrok + servicio systemd | En revisión (PR) |
 | `benchmark` | `scripts/benchmark.py`: las 10 preguntas de prueba en un archivo, correrlas contra varios LLMs y prompts, y guardar respuestas + tiempos para comparar | Por iniciar (después del merge de `minirag`) |
 | `resumen` | Llenar `conversations.summary` (hoy siempre está vacío): resumir cuando la charla pase de 10 mensajes | Idea |
 | `catalogo` | Postgres como fuente de datos que cambian: precios, promociones, talleres especiales, fechas. Ver **Plan: catálogo y datos de alumnos** | **Prioridad alta** (después de `benchmark`) |
 | `alumnos` | Datos de cada alumno (membresía, pagos, contacto, evaluaciones, guías) y qué puede consultar el bot de ellos | Después de `catalogo` |
 | `nextcloud` | Ligar los archivos de Nextcloud (imágenes, videos, logos, carteles, documentos) con la base y poder enviarlos por WhatsApp/Telegram | Después de `alumnos` |
 | `admin` | Modo admin: el bot reconoce el número del dueño y acepta órdenes (consultas de alumnos, enviar archivos, guiones, tareas en Notion). Ver **Plan: modo admin** | Después de `nextcloud` (requiere `webhook-firma`) |
-| `webhook-firma` | Verificar la firma `X-Hub-Signature-256` de Meta en `/webhook` (hoy cualquiera con la URL de ngrok puede mandar un mensaje falso) | **Antes de `admin`**; es corta |
+| `webhook-firma` | Verificar la firma `X-Hub-Signature-256` de Meta en `/webhook` (hoy cualquiera con la URL pública puede mandar un mensaje falso) | **Antes de `admin`**; es corta |
 | `handoff` | Que el bot avise a una persona cuando no sabe algo o el cliente quiere inscribirse | Idea |
 | `telegram-fix` | Depurar Telegram (solo toca `app/telegram_bot.py`) | Por iniciar |
 
@@ -131,7 +126,7 @@ ollama pull qwen2.5:3b-instruct
 ollama pull qwen3-embedding:0.6b
 # primera vez: crear el .env (ver abajo) y la base biaani_chatbot
 python -m app.database.setup --admin-url postgresql://postgres:CLAVE_ADMIN@localhost:5432/postgres
-uvicorn app.api:app --host 0.0.0.0 --port 8000
+# Para dejarlo corriendo: ver "Servicio (systemd)"
 ```
 
 Traer una rama nueva al servidor:
@@ -157,7 +152,9 @@ OLLAMA_MODEL=qwen2.5:3b-instruct
 OLLAMA_HOST=http://localhost:11434
 OLLAMA_KEEP_ALIVE=30m    # tiempo que el modelo se queda en VRAM sin mensajes
 EMBED_MODEL=qwen3-embedding:0.6b
-EMBED_NUM_GPU=0          # 0 = embeddings en CPU, deja la VRAM al LLM
+EMBED_NUM_GPU=           # vacío = GPU (default); 0 = forzar CPU
+MAX_HISTORY_MESSAGES=10  # mensajes previos (usuario + bot) que se mandan al LLM
+LOG_LLM=1                # 0 nada · 1 resumen · 2 todo lo que recibe el LLM (journalctl)
 RAG_TOP_K=3              # fragmentos que se mandan al LLM
 RAG_MAX_DIST=1.0         # descarta fragmentos más lejanos (0 = idéntico); calibrar
 MAX_EDAD_MENSAJE=600     # segundos; mensajes más viejos no se contestan
@@ -207,20 +204,43 @@ Luego `python -m app.database.setup` (o arrancar el servidor) crea las tablas de
 
 > Si ya tenías datos en la base vieja `biaani`, no se pasan solos. Después de correr el script, copia solo los datos: `pg_dump -U postgres --data-only --no-owner biaani | psql -U biaani -d biaani_chatbot` (el aviso de `company_knowledge` se puede ignorar).
 
-### Arrancar
+### Exponer el webhook (Tailscale Funnel)
 
-0. Solo la primera vez: crear la base de datos (ver **Base de datos** arriba).
-1. ngrok (en una ventana de **cmd**, PowerShell falla). El authtoken va en tu `ngrok.yml`, **nunca en este README**:
-   ```
-   ngrok http 8000 --url https://flaky-stout-cheesy.ngrok-free.dev
-   ```
-2. Servidor:
-   ```powershell
-   uvicorn app.api:app --reload --host 0.0.0.0 --port 8000
-   ```
-3. Probar sin WhatsApp ni Postgres: `python -m app.main` (chat en consola, ya usa el RAG)
+Meta necesita una URL **pública con HTTPS**. Funnel la da con el nombre de la máquina en tu tailnet (`https://rtxa400.<tailnet>.ts.net`) y certificado válido, sin correr nada aparte: lo maneja `tailscaled`, que ya es un servicio.
 
-> Solo puede correr **un** servidor a la vez: Telegram no permite dos procesos con el mismo token y Meta manda el webhook a una sola URL.
+1. En la consola de Tailscale (admin → Access controls) permite Funnel para esta máquina. La primera vez, `tailscale funnel` te da un enlace para activarlo.
+2. En el servidor (una sola vez; con `--bg` se queda guardado y sobrevive reinicios):
+   ```bash
+   sudo tailscale funnel --bg 8000
+   tailscale funnel status
+   ```
+3. En Meta (WhatsApp → Configuración → Webhook): URL de devolución de llamada `https://rtxa400.<tailnet>.ts.net/webhook` y el mismo `META_VERIFY_TOKEN`. Clic en **Verificar y guardar**; los campos suscritos (`messages`) se conservan.
+
+Para quitarlo: `sudo tailscale funnel --https=443 off`.
+
+> Funnel hace pública **solo** esa URL; el resto de la máquina sigue privado en la tailnet. Aun así, cualquiera que conozca la URL puede hacer POST al webhook: por eso la rama `webhook-firma`.
+
+### Servicio (systemd)
+
+Instalar (una vez; si tu usuario o ruta no son `biaani` y `/home/biaani/projects/chatbot`, edita el archivo antes):
+```bash
+sudo cp deploy/biaani-bot.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now biaani-bot
+```
+
+Uso diario:
+```bash
+systemctl status biaani-bot          # ¿está corriendo?
+journalctl -u biaani-bot -f          # ver la consola en vivo (Ctrl+C para salir)
+journalctl -u biaani-bot --since "1 hour ago"
+sudo systemctl restart biaani-bot    # después de git pull o de cambiar el .env
+sudo systemctl stop biaani-bot       # para depurar a mano con uvicorn --reload
+```
+
+Depurar a mano (en VS Code): primero `sudo systemctl stop biaani-bot` (solo puede haber **un** proceso: Telegram no acepta dos con el mismo token), luego `uvicorn app.api:app --reload --host 127.0.0.1 --port 8000`, y al terminar `sudo systemctl start biaani-bot`.
+
+Probar sin WhatsApp ni Postgres: `python -m app.main` (chat en consola con el RAG).
 
 ---
 
@@ -238,7 +258,7 @@ git push
 # 3. En el servidor:
 git pull
 git submodule update --init
-# 4. Reiniciar uvicorn: si los md cambiaron, se reindexan solos
+# 4. sudo systemctl restart biaani-bot: si los md cambiaron, se reindexan solos
 ```
 
 Herramientas del RAG:

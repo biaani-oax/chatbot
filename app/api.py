@@ -198,7 +198,7 @@ def describir_evento(data: dict):
     """
     Meta manda un webhook por cada MENSAJE entrante y además uno por cada
     ESTADO de los mensajes que envía el bot (sent, delivered, read, failed).
-    Esos estados son los "fantasmas" que se ven en ngrok: no son mensajes.
+    Esos estados son los "fantasmas" que se veían en la consola: no son mensajes.
     """
     for entry in data.get("entry", []):
         for change in entry.get("changes", []):
