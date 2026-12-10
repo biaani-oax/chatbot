@@ -105,8 +105,8 @@ Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de est
 
 ```powershell
 gh auth login
-gh repo clone biaani-oax/whatsapp-chatbot -- --recurse-submodules
-cd whatsapp-chatbot
+gh repo clone biaani-oax/chatbot -- --recurse-submodules
+cd chatbot
 
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -122,13 +122,15 @@ Si ya lo tenías clonado sin el submódulo: `git submodule update --init`
 ## ⚙️ Instalación (Linux, servidor)
 
 ```bash
-git clone --recurse-submodules https://github.com/biaani-oax/whatsapp-chatbot.git
-cd whatsapp-chatbot
+git clone --recurse-submodules https://github.com/biaani-oax/chatbot.git
+cd chatbot
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ollama pull qwen2.5:3b-instruct
 ollama pull qwen3-embedding:0.6b
+# primera vez: crear el .env (ver abajo) y la base biaani_chatbot
+python -m app.database.setup --admin-url postgresql://postgres:CLAVE_ADMIN@localhost:5432/postgres
 uvicorn app.api:app --host 0.0.0.0 --port 8000
 ```
 
@@ -148,7 +150,7 @@ META_VERIFY_TOKEN=elige_un_texto_secreto
 META_ACCESS_TOKEN=token_generado_en_meta
 WHATSAPP_PHONE_NUMBER_ID=id_del_numero_en_meta
 TELEGRAM_TOKEN=token_de_botfather
-DATABASE_URL=postgresql://usuario:clave@localhost:5432/biaani
+DATABASE_URL=postgresql://biaani:clave@localhost:5432/biaani_chatbot
 OLLAMA_MODEL=qwen2.5:3b-instruct
 
 # Opcionales (estos son los valores por defecto)
@@ -159,10 +161,55 @@ EMBED_NUM_GPU=0          # 0 = embeddings en CPU, deja la VRAM al LLM
 RAG_TOP_K=3              # fragmentos que se mandan al LLM
 RAG_MAX_DIST=1.0         # descarta fragmentos más lejanos (0 = idéntico); calibrar
 MAX_EDAD_MENSAJE=600     # segundos; mensajes más viejos no se contestan
+
+# Solo para la instalación (opcional): cuenta admin de Postgres para crear usuario y base.
+# Mejor pásala con --admin-url y no la dejes guardada aquí.
+# DATABASE_ADMIN_URL=postgresql://postgres:clave_admin@localhost:5432/postgres
 ```
+
+### Base de datos (PostgreSQL)
+
+El chatbot usa la base **`biaani_chatbot`**. El servidor crea las tablas solo al arrancar, pero **no crea la base de datos**; para eso está el script de instalación:
+
+```powershell
+# Primera vez: con la cuenta admin de Postgres (la que pusiste al instalar PostgreSQL).
+# Crea el usuario y la clave de DATABASE_URL, la base biaani_chatbot y las tablas.
+python -m app.database.setup --admin-url postgresql://postgres:CLAVE_ADMIN@localhost:5432/postgres
+
+# Después (o si el usuario de DATABASE_URL ya puede crear bases): sin admin
+python -m app.database.setup
+```
+
+- Lee `DATABASE_URL` del `.env`; el nombre de la base sale de ahí (la parte después de `:5432/`).
+- Se puede correr las veces que quieras: solo crea lo que falta, **no borra datos**.
+- Para revisar que todo quedó bien: `python -m app.database.test_postgresql` (lista tablas y cuenta usuarios, conversaciones y mensajes).
+- Si la clave tiene caracteres especiales (`@`, `:`, `/`, `#`), escríbelos codificados en la URL: `@` → `%40`, `:` → `%3A`, `/` → `%2F`, `#` → `%23`.
+
+Hacerlo a mano en `psql` (equivalente al script):
+
+```sql
+CREATE ROLE biaani LOGIN PASSWORD 'clave';
+CREATE DATABASE biaani_chatbot OWNER biaani ENCODING 'UTF8' TEMPLATE template0;
+```
+
+Luego `python -m app.database.setup` (o arrancar el servidor) crea las tablas de `sql/schema.sql`.
+
+#### Errores comunes
+
+| Mensaje | Causa | Solución |
+|---|---|---|
+| `database "biaani_chatbot" does not exist` | La base no se ha creado | `python -m app.database.setup --admin-url postgresql://postgres:CLAVE_ADMIN@localhost:5432/postgres` |
+| `password authentication failed for user "biaani"` | El usuario no existe o la clave no coincide con el `.env` | Mismo comando con `--admin-url` (crea el usuario). Si ya existía con otra clave, en psql: `ALTER ROLE biaani PASSWORD 'clave';` |
+| `permission denied to create database` | El usuario de la app no puede crear bases | Correr con `--admin-url`, o en psql: `ALTER ROLE biaani CREATEDB;` |
+| `permission denied for schema public` | En Postgres 15+ solo el dueño crea tablas en `public` | En psql como admin: `ALTER DATABASE biaani_chatbot OWNER TO biaani;` y, conectado a esa base, `ALTER SCHEMA public OWNER TO biaani;` |
+| `Connect call failed` / `connection refused` | Postgres no está corriendo o el puerto es otro | Windows: `services.msc` → iniciar `postgresql-x64-NN`. Linux: `sudo systemctl start postgresql`. Revisar el puerto en `DATABASE_URL` |
+| `No se encontró DATABASE_URL` | Falta el `.env` o la variable | Crear `.env` en la raíz (ver arriba) |
+
+> Si ya tenías datos en la base vieja `biaani`, no se pasan solos. Después de correr el script, copia solo los datos: `pg_dump -U postgres --data-only --no-owner biaani | psql -U biaani -d biaani_chatbot` (el aviso de `company_knowledge` se puede ignorar).
 
 ### Arrancar
 
+0. Solo la primera vez: crear la base de datos (ver **Base de datos** arriba).
 1. ngrok (en una ventana de **cmd**, PowerShell falla). El authtoken va en tu `ngrok.yml`, **nunca en este README**:
    ```
    ngrok http 8000 --url https://flaky-stout-cheesy.ngrok-free.dev
@@ -218,7 +265,7 @@ python -m app.rag "tu pregunta"   # muestra qué fragmentos encuentra
     rag.py            Indexado y búsqueda en Chroma
     llm.py            Prompt del sistema + llamada a Ollama
     main.py           Chat de prueba en consola
-    database/         Conexión e inicialización de Postgres
+    database/         Conexión, tablas (initialize.py) e instalación de la base (setup.py)
   conocimiento/       Submódulo con los .md de la academia
   sql/                Esquema y datos iniciales
   ```
