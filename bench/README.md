@@ -1,64 +1,100 @@
 # Benchmark · rama `benchmark`
 
-Compara, con las **mismas preguntas**, combinaciones de:
+Prueba, con las **mismas 18 preguntas**, combinaciones de:
 
-| Qué | Opción | Ejemplo |
+| Eje | En `bench/matriz.toml` | Ejemplos |
 |---|---|---|
-| Modelo de chat | `--llm` | `qwen2.5:3b-instruct qwen3.5:2b` |
-| Modelo de embeddings | `--embed` | `qwen3-embedding:0.6b qwen3-embedding:4b` |
-| Versión del conocimiento | `--conocimiento nombre=carpeta` | `humano=~/biaani/base-conocimiento ia=bench/variantes/ia` |
-| Prompt del sistema | `--prompt nombre=archivo` | `actual=- corto=bench/prompts/corto.txt` (`-` = el de `app/llm.py`) |
-| Embeddings en CPU | `--embed-cpu` | para comparar contra GPU (default) |
-| Fragmentos por pregunta | `--k` | `--k 2` |
+| Modelo de chat | `[[modelos]]` | `qwen2.5:3b-instruct`, `qwen3:4b` (con `think = false`, opcional `sufijo_sistema = " /no_think"`) |
+| Prompt del sistema | `[[prompts]]` | `actual` (el de `app/llm.py`), `corto`, `ejemplos` (en `bench/prompts/`) |
+| Parámetros de generación | `[[parametros]]` | `temperature`, `num_ctx`, `num_predict`, `top_p`, `seed`… cualquier opción de Ollama |
+| Conocimiento (.md) | `[[conocimiento]]` | el submódulo actual, o una variante en `bench/variantes/ia/` |
+| Vectorización | `[[embeddings]]` | modelo de embeddings, partición (`h3` por `###` o `h2` por `##`), `k`, `max_dist`, prefijos, CPU/GPU |
 
-**No toca la app**: importa `app/rag.py` y `app/llm.py` y cambia sus variables solo en memoria. Cada combinación usa su propio índice en `bench/.chroma/`; el `chroma_db/` del bot no se toca. Puedes correrlo con el servicio activo (comparten la GPU, así que los tiempos salen un poco peor; para medir fino: `sudo systemctl stop biaani-bot`).
+y genera un **reporte** con toda la configuración usada, las métricas de salida y una **calificación 0-100 por aspecto** más un **total ponderado**.
+
+**No toca la app**: el bot puede seguir corriendo. Cada combinación de conocimiento × vectorización tiene su propio índice en `bench/.chroma/`; el `chroma_db/` del bot no se toca. Para medir tiempos finos, mejor detener el bot (`sudo systemctl stop biaani-bot`), porque comparten la GPU.
 
 ## Uso
 
 ```bash
-bot   # alias: cd + venv
-python -m bench.run                                   # la configuración actual del .env
-python -m bench.run --solo-rag --embed qwen3-embedding:0.6b qwen3-embedding:4b   # solo búsqueda, rápido
-python -m bench.run --llm qwen2.5:3b-instruct qwen3.5:2b --rep 3
-python -m bench.run --conocimiento humano=~/biaani/base-conocimiento   # md más nuevos sin actualizar el submódulo
-python -m bench.run --tipo precio seguimiento memoria                   # solo algunos tipos de pregunta
+cd /home/biaani/projects/chatbot && source .venv/bin/activate
+ollama pull qwen3:4b                    # si no lo tienes
+
+python -m app.verificar_modelo qwen3:4b qwen2.5:3b-instruct   # ¿se apaga el thinking? (segundos)
+python -m bench.run --plan              # qué va a correr y cuánto tardaría, sin correr nada
+python -m bench.run                     # la matriz completa (default: 8 combinaciones ≈ 15-25 min)
+python -m bench.run --rapido            # 1 repetición y un eje a la vez (para probar rápido)
+python -m bench.run --solo-rag          # solo la búsqueda (embeddings/partición/k), en segundos
+python -m bench.run --llm qwen3:4b --tipo precio seguimiento --rep 1
+python -m bench.run --matriz bench/mi_matriz.toml
 ```
 
-Resultados en `bench/resultados/<fecha>.md` (resumen) y `.csv` (cada respuesta, ábrelo en Sheets/Excel para leerlas).
+Para correrlo de noche sin quedarte conectado: `nohup python -m bench.run > bench.log 2>&1 &` (o dentro de `tmux`). Ctrl+C a la mitad guarda lo que alcanzó a correr.
 
-## Qué significa cada columna
+Resultados en `bench/resultados/<fecha>/`:
 
-| Columna | Qué mide | Bueno |
+| Archivo | Qué tiene |
+|---|---|
+| `reporte.md` | El reporte: ganador, calificaciones, métricas, thinking, modelos (VRAM), configuración, fallos y el texto de los prompts |
+| `resumen.csv` | Una fila por combinación con calificaciones y métricas (para Sheets/Excel) |
+| `respuestas.csv` | Una fila por respuesta: pregunta, fragmentos encontrados, respuesta, tokens, tiempos y qué revisión falló |
+| `datos.json` | Todo lo anterior junto (para mostrarlo después en el panel web) |
+
+## Thinking (qwen3)
+
+`qwen3:4b` es "híbrido": puede razonar en un bloque `<think>` antes de contestar, lo que multiplica tokens y tiempo. Antes de la corrida, el benchmark le hace una pregunta trivial a cada modelo de tres formas y lo anota en el reporte:
+
+| Modo | Qué se manda |
+|---|---|
+| `api` | `think=False` en la llamada a Ollama (lo que ya usa `app/llm.py`) |
+| `texto` | `/no_think` al final del prompt del sistema, sin el parámetro |
+| `ninguno` | nada (para ver si el modelo piensa por default) |
+
+Si `api` sale ✅, no hace falta nada más. La misma prueba está en `app/verificar_modelo.py` para correrla al arrancar el bot o al cambiar de modelo (`verificar(modelo)` devuelve `ok_api` y el modo recomendado).
+
+## Calificaciones
+
+Cada aspecto va de 0 a 100. Todas las revisiones son automáticas y deterministas (no usa otro LLM como juez), así que los mismos datos dan la misma calificación.
+
+| Aspecto | Peso default | Cómo se mide |
 |---|---|---|
-| `hit@1` / `hit@k` | % de preguntas donde el fragmento correcto salió 1º / entre los k | ≥ 90% en hit@k |
-| `MRR` | qué tan arriba sale el correcto (1 = siempre primero) | cerca de 1 |
-| `búsqueda ms` | tiempo de embedding de la pregunta + búsqueda en Chroma | GPU: < 50 ms |
-| `correctas` | % de respuestas que contienen el dato esperado y ningún invento | lo más alto |
-| `total p50 / p90` | tiempo total típico / del 10% más lento (búsqueda + LLM) | |
-| `tok/s` | velocidad de generación del LLM | |
+| **Exactitud** | 30 | % de respuestas con el dato esperado (`debe` en `bench/preguntas.py`) |
+| **Veracidad** | 25 | % de respuestas sin frases prohibidas (`no_debe`) **y** sin números (precios, horas, cantidades) que no estén en los fragmentos, el historial o la pregunta |
+| **Recuperación** | 15 | 40% hit@k + 40% MRR + 20% "sin ruido" (en un "hola" o una pregunta fuera de tema no debería pasar ningún fragmento) |
+| **Velocidad** | 12 | tiempo total (búsqueda + LLM): 70% p50 y 30% p90. p50 ≤ 2 s vale 100, ≥ 10 s vale 0 |
+| **Formato** | 8 | sin markdown, sin mencionar "el contexto"/IA, sin `<think>`, no cortada por `num_predict`, ≤ 500 caracteres |
+| **Concisión** | 5 | tokens por respuesta: ≤ 60 vale 100, ≥ 250 vale 0 |
+| **Consistencia** | 5 | % de preguntas que salen igual en todas las repeticiones (con `repeticiones ≥ 2`) |
 
-En el CSV además: `prompt_tok` y `prompt_s` (cuánto tarda en *leer* el prompt: crece con el contexto) y `resp_tok` (largo de la respuesta: más tokens = más tiempo).
+**Total** = Σ (calificación × peso) ÷ Σ pesos. Si un aspecto no se puede medir (p. ej. consistencia con 1 repetición), su peso se reparte entre los demás.
 
-## Hipótesis a comprobar (de dónde salen los 3–6 s)
+Por qué esos pesos: para un bot que atiende clientes, dar el dato correcto y **no inventar** precios o fechas es lo que más daño hace si falla (55 de 100 entre los dos). La recuperación pesa menos porque ya se refleja en la exactitud. La velocidad importa, pero 3 s vs 5 s en WhatsApp se tolera mejor que un precio falso. Formato, concisión y consistencia son detalles que se notan pero no rompen nada. Cambia los pesos y umbrales en `[pesos]` y `[umbrales]` de la matriz; el reporte anota los que se usaron.
 
-1. **La mayor parte es el LLM generando**, no el RAG. Tiempo ≈ `prompt_s` (leer reglas + fragmentos + historial) + `resp_tok / tok_s`. Palancas: respuestas más cortas, menos contexto (`--k 2`), modelo más chico o más rápido.
-2. **Embeddings en CPU vs GPU**: `--embed-cpu` vs default. Con 0.6B en GPU debería bajar a decenas de ms.
-3. **Embeddings más grandes (4B/8B)**: más VRAM y más lentos en cada pregunta; con ~100 fragmentos la mejora suele ser chica. Mirar si sube `hit@k` lo suficiente para que valga. Ojo: la RTX A400 tiene **4 GB**; 4B de embeddings + un LLM de 3B probablemente no caben juntos y Ollama empezará a cargar y descargar (muy lento). `ollama ps` lo muestra.
-4. **Modelos "thinking" (qwen3.x)**: se llaman con `think=False`; si aun así razonan, lo verás en `resp_tok` alto y respuestas lentas.
-5. **Formato del conocimiento**: md humano vs md compacto para IA (`bench/variantes/`). Menos texto = `prompt_s` menor, pero puede bajar `hit@k`.
+Limitaciones: la revisión es por texto, así que una respuesta correcta con otras palabras puede contar como falla (revísala en `respuestas.csv`), y un número "sin respaldo" puede ser una cuenta válida (p. ej. 2 × 350 = 700). Por eso el reporte lista los fallos con la respuesta completa.
+
+## Métricas de salida (además de las calificaciones)
+
+| Métrica | Qué mide |
+|---|---|
+| `hit@1` / `hit@k` / `MRR` | si el fragmento correcto salió 1º / entre los k / qué tan arriba |
+| búsqueda ms | embedding de la pregunta + búsqueda en Chroma |
+| total p50 / p90 | tiempo típico / del 10% más lento |
+| prompt tok · leer prompt s | tamaño del prompt (reglas + fragmentos + historial) y cuánto tarda en procesarlo |
+| gen. tok/s · tok/resp | velocidad de generación y largo de la respuesta. Tiempo ≈ leer prompt + tok/resp ÷ tok/s |
+| cortadas · markdown · think | respuestas con esos problemas |
+| memoria GB · % en GPU | si el modelo no cabe en los 4 GB de la A400, parte corre en CPU y todo se vuelve lento |
 
 ## Preguntas de prueba
 
-En `bench/preguntas.py`: precios, horarios, taller del mes, productos, seguimiento ("¿y cuánto cuesta?"), memoria (nombre del usuario), datos que no existen, fuera de tema y saludo. Cada una dice qué fragmento debe encontrar y qué texto debe venir en la respuesta. Agrega las preguntas reales que te hagan los clientes.
+En `bench/preguntas.py`: precios, horarios, taller del mes, productos, seguimiento ("¿y cuánto cuesta?"), memoria (nombre del usuario), datos que no existen, fuera de tema y saludo. Cada una dice qué fragmento debe encontrar el RAG (`esperados`), qué texto debe traer la respuesta (`debe`) y qué no (`no_debe`). Si cambian los `.md`, actualízalas; agrega las preguntas reales que te hagan los clientes.
 
 ## Variantes del conocimiento
 
-`bench/variantes/<nombre>/` con los mismos `.md` reescritos (deben conservar los `###`, que es como se parten). Ejemplo: copiar `base-conocimiento/` a `bench/variantes/ia/` y compactar algunos archivos a mano para ver si mejora antes de automatizarlo (rama `formatos`).
+`bench/variantes/<nombre>/` con los mismos `.md` reescritos (deben conservar los `###`). Agrégala como otro `[[conocimiento]]` en la matriz.
 
 ## Pendientes de esta rama
-- [ ] Correr la línea base: `python -m bench.run --rep 3` y guardar el resultado
-- [ ] Embeddings: `--solo-rag --embed qwen3-embedding:0.6b qwen3-embedding:4b` y GPU vs `--embed-cpu`
-- [ ] LLMs: instruct actual vs qwen3.5 (y el tamaño que quepa en 4 GB)
-- [ ] Prompts: actual vs `bench/prompts/corto.txt`
-- [ ] Una variante `ia/` de 1 o 2 archivos para ver si vale la pena la rama `formatos`
-- [ ] Decidir la configuración y dejarla en el `.env`; anotar la decisión aquí
+- [ ] `python -m app.verificar_modelo qwen3:4b qwen2.5:3b-instruct` y confirmar que `api` apaga el thinking
+- [ ] `python -m bench.run --solo-rag` para ver la vectorización (h3 vs h2, k)
+- [ ] Correr la matriz default (2 modelos × 2 prompts × 2 vectorizaciones) y guardar el reporte
+- [ ] Probar `ejemplos.txt`, otros parámetros (`num_ctx` 4096, `num_predict` 200) y otro modelo de embeddings
+- [ ] Decidir la configuración y dejarla en el `.env` / panel; anotar la decisión aquí

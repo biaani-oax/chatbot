@@ -4,7 +4,25 @@ Asistente de la academia Biaani: contesta dudas de clientes por WhatsApp (Meta C
 
 ---
 
-## 📍 Dónde estoy: rama `tailscale-systemd`
+## 📍 Dónde estoy: rama `benchmark`
+
+| | |
+|---|---|
+| **Objetivo** | Medir qué combinación de modelo, prompt, parámetros, conocimiento y vectorización contesta mejor y más rápido, con un reporte calificado (0-100 por aspecto + total ponderado). |
+| **Estado** | Código listo y probado con un Ollama simulado. **Falta correrlo en el servidor.** |
+| **Termina cuando** | Hay un reporte con `qwen2.5:3b-instruct` vs `qwen3:4b` y se decide la configuración → PR → merge. |
+
+### Pendientes de esta rama
+Ver `bench/README.md` (uso, calificaciones y pendientes).
+
+### Qué cambia
+- **`bench/matriz.toml`** (nuevo): qué se prueba (modelos, prompts, parámetros, conocimiento, embeddings) y pesos/umbrales de la calificación.
+- **`bench/run.py`**: corre la matriz; `--plan`, `--rapido`, `--solo-rag`, `--llm`, `--tipo`, `--rep`.
+- **`bench/indice.py`**, **`bench/calificar.py`**, **`bench/reporte.py`** (nuevos): índices de prueba, revisiones y calificaciones, reporte (`reporte.md`, CSV y JSON).
+- **`app/verificar_modelo.py`** (nuevo): comprueba que un modelo no esté en modo thinking (`think=False` vs `/no_think`). `python -m app.verificar_modelo qwen3:4b`.
+- **`bench/prompts/ejemplos.txt`** (nuevo): prompt con ejemplos de estilo.
+
+### Pendientes de `tailscale-systemd` (ya en `main`)
 
 | | |
 |---|---|
@@ -12,7 +30,6 @@ Asistente de la academia Biaani: contesta dudas de clientes por WhatsApp (Meta C
 | **Estado** | Archivo de servicio listo y rama al día con `main` (incluye el script de la base). Falta instalar en el servidor y cambiar la URL del webhook en Meta. |
 | **Termina cuando** | WhatsApp y Telegram contestan con el servicio activo, después de un `sudo reboot` sin tocar nada → PR → merge. |
 
-### Pendientes de esta rama
 - [ ] Activar Funnel en la consola de Tailscale (ver **Exponer el webhook**)
 - [ ] `tailscale funnel --bg 8000` y abrir `https://<tu-maquina>.<tailnet>.ts.net/` en el navegador del celular (fuera de la tailnet)
 - [ ] Instalar el servicio (ver **Servicio**) y detener el uvicorn manual
@@ -36,7 +53,7 @@ Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de est
 | `minirag` | RAG con Chroma + webhook limpio | ✅ En `main` (PR #1) |
 | `instalacion-base-datos` | Script `python -m app.database.setup` y base `biaani_chatbot` | ✅ En `main` (PR #2) |
 | `tailscale-systemd` | Funnel en lugar de ngrok + servicio systemd | En revisión (PR) |
-| `benchmark` | `scripts/benchmark.py`: las 10 preguntas de prueba en un archivo, correrlas contra varios LLMs y prompts, y guardar respuestas + tiempos para comparar | Por iniciar (después del merge de `minirag`) |
+| `benchmark` | `python -m bench.run`: matriz de modelos, prompts, parámetros, conocimiento y embeddings con reporte calificado | En pruebas (PR) |
 | `memoria` | Memoria larga: llenar `conversations.summary` (hoy siempre vacío) y guardar datos del usuario (nombre, intereses) en una tabla `perfil`, para que los recuerde aunque pasen más de 20 mensajes o días | **Prioridad media** (la memoria corta ya funciona con el historial de 20) |
 | `catalogo` | Postgres como fuente de datos que cambian: precios, promociones, talleres especiales, fechas. Ver **Plan: catálogo y datos de alumnos** | **Prioridad alta** (después de `benchmark`) |
 | `alumnos` | Datos de cada alumno (membresía, pagos, contacto, evaluaciones, guías) y qué puede consultar el bot de ellos | Después de `catalogo` |
