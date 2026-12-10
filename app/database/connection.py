@@ -22,12 +22,18 @@ async def connect_db():
             "No se encontró DATABASE_URL en el archivo .env"
         )
 
-    pool = await asyncpg.create_pool(
-        dsn=DATABASE_URL,
-        min_size=1,
-        max_size=10,
-        command_timeout=30
-    )
+    try:
+        pool = await asyncpg.create_pool(
+            dsn=DATABASE_URL,
+            min_size=1,
+            max_size=10,
+            command_timeout=30
+        )
+    except asyncpg.InvalidCatalogNameError as e:
+        raise RuntimeError(
+            f"{e}. Crea la base de datos con: python -m app.database.setup "
+            "(ver README, sección 'Base de datos')"
+        ) from e
 
     return pool
 
