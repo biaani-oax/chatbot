@@ -44,6 +44,10 @@ async def lifespan(app: FastAPI):
         # 2. Inicializar tablas y datos
         await initialize_database()
 
+        # 2b. Borrar conversaciones de la burbuja web sin actividad (WEB_RETENCION_DIAS)
+        from app.web_chat import limpiar_cada_dia
+        limpieza = asyncio.create_task(limpiar_cada_dia())
+
         # 3. Indexar los md del submódulo en Chroma (solo si cambiaron)
         await asyncio.to_thread(rag.indexar)
 

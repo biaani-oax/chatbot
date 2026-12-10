@@ -6,9 +6,11 @@ Tailscale Funnel (por el webhook de Meta), así que SIN la llave la ruta respond
 nadie de internet puede usarla directo.
 
 Cada visitante llega con un identificador al azar (cookie en su navegador) y se guarda
-como users.platform = 'web'. Pendientes: borrar conversaciones web viejas y pasar
-la conversación a WhatsApp/Telegram si la persona sigue por ahí.
+como users.platform = 'web'. Las conversaciones web sin mensajes en WEB_RETENCION_DIAS
+(30 por defecto) se borran solas una vez al día. Pendiente: pasar la conversación a
+WhatsApp/Telegram si la persona sigue por ahí.
 """
+import asyncio
 import hmac
 import os
 import re
@@ -17,8 +19,10 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.conversation import process_incoming_message
+from app.database.connection import get_pool
 
 WEB_CHAT_TOKEN = os.getenv("WEB_CHAT_TOKEN", "")
+WEB_RETENCION_DIAS = int(os.getenv("WEB_RETENCION_DIAS", "30"))   # 0 = nunca borrar
 router = APIRouter()
 
 
@@ -42,3 +46,34 @@ async def mensaje_web(request: Request, m: MensajeWeb):
         text=m.texto,
     )
     return {"respuesta": respuesta}
+
+
+async def borrar_web_viejas() -> int:
+    """Borra visitantes web (y por cascada sus conversaciones y mensajes) sin actividad
+    en WEB_RETENCION_DIAS. Solo toca platform = 'web'; WhatsApp y Telegram no se tocan."""
+    if WEB_RETENCION_DIAS <= 0:
+        return 0
+    borrados = await get_pool().fetchval("""
+        WITH viejos AS (
+            DELETE FROM users u
+            WHERE u.platform = 'web'
+              AND u.created_at < NOW() - make_interval(days => $1)
+              AND NOT EXISTS (
+                  SELECT 1 FROM conversations c JOIN messages m ON m.conversation_id = c.id
+                  WHERE c.user_id = u.id AND m.created_at >= NOW() - make_interval(days => $1))
+            RETURNING 1)
+        SELECT count(*) FROM viejos
+    """, WEB_RETENCION_DIAS)
+    if borrados:
+        print(f"[WEB] Borradas {borrados} conversaciones web sin actividad en {WEB_RETENCION_DIAS} días")
+    return borrados
+
+
+async def limpiar_cada_dia():
+    """Corre al arrancar y luego cada 24 h, mientras el bot esté encendido."""
+    while True:
+        try:
+            await borrar_web_viejas()
+        except Exception as e:
+            print(f"[WEB] No se pudieron borrar conversaciones viejas: {e}")
+        await asyncio.sleep(24 * 3600)
