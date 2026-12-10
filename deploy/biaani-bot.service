@@ -1,0 +1,27 @@
+# Servicio systemd del chatbot Biaani.
+# Instalar (ver README, sección "Servicio"):
+#   sudo cp deploy/biaani-bot.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now biaani-bot
+[Unit]
+Description=Chatbot Biaani (WhatsApp + Telegram)
+# Arranca cuando ya hay red, Postgres y Ollama (si no existen, se ignoran)
+After=network-online.target postgresql.service ollama.service
+Wants=network-online.target postgresql.service ollama.service
+
+[Service]
+Type=simple
+User=biaani
+WorkingDirectory=/home/biaani/projects/chatbot
+# El .env lo sigue leyendo la app con python-dotenv desde WorkingDirectory
+# Solo escucha en local: Tailscale Funnel es quien lo expone a internet
+ExecStart=/home/biaani/projects/chatbot/.venv/bin/uvicorn app.api:app --host 127.0.0.1 --port 8000
+# Sin esto los print() salen con retraso en journalctl
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+# Si se cae 5 veces en 2 minutos, deja de reintentar (para no ciclar sin fin)
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target

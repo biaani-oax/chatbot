@@ -25,8 +25,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 KNOWLEDGE_DIR = Path(os.getenv("KNOWLEDGE_DIR", PROJECT_ROOT / "conocimiento"))
 CHROMA_DIR = Path(os.getenv("CHROMA_DIR", PROJECT_ROOT / "chroma_db"))
 EMBED_MODEL = os.getenv("EMBED_MODEL", "qwen3-embedding:0.6b")
-# "0" = el embedder corre en CPU y deja la VRAM libre para el modelo de chat
-EMBED_NUM_GPU = os.getenv("EMBED_NUM_GPU", "0")
+# Vacío (default) = Ollama decide, normalmente GPU. "0" = forzar CPU.
+EMBED_NUM_GPU = os.getenv("EMBED_NUM_GPU", "")
 TOP_K = int(os.getenv("RAG_TOP_K", "3"))
 # Distancia coseno máxima (0 = idéntico, 2 = opuesto). Fragmentos más lejanos
 # se descartan para no meterle ruido al LLM ante un "hola" o "gracias".

@@ -1,11 +1,13 @@
 import asyncio
+import os
 
 from app.database.connection import get_pool
 from app import rag
 from app.llm import generate_response, OLLAMA_MODEL
 
 
-MAX_HISTORY_MESSAGES = 10
+# Mensajes (usuario + bot) que se le pasan al LLM como memoria de la conversación
+MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "10"))
 
 
 async def process_incoming_message(
@@ -99,6 +101,9 @@ async def process_incoming_message(
                 ORDER BY created_at DESC, id DESC
                 LIMIT $2;
             """, conversation_id, MAX_HISTORY_MESSAGES)
+
+    print(f"[MEM] {platform}:{platform_user_id} → user_id={user_id} conversation_id={conversation_id} · "
+          f"{len(rows)} mensajes recuperados (límite {MAX_HISTORY_MESSAGES}) · resumen {len(summary or '')} chars")
 
     # La consulta anterior devuelve los mensajes del más reciente al antiguo.
     # Ollama necesita recibirlos en orden cronológico.
