@@ -181,12 +181,17 @@ def buscar_con_distancia(pregunta: str, k: int = TOP_K) -> list[tuple[float, str
     return list(zip(r["distances"][0], r["documents"][0], r["metadatas"][0]))
 
 
-def buscar(pregunta: str, k: int = TOP_K, max_dist: float = MAX_DIST) -> dict:
+def buscar(pregunta: str, k: int | None = None, max_dist: float | None = None) -> dict:
     """
     Devuelve los k fragmentos más parecidos (y más cercanos que MAX_DIST)
     como {"archivo > titulo": {category, content}}.
     La llave incluye el archivo: dos .md pueden tener el mismo "### Precio".
     """
+    # k y max_dist llegan de la configuración en vivo; si no, los del .env
+    k = TOP_K if k is None else k
+    max_dist = MAX_DIST if max_dist is None else max_dist
+    if k <= 0:
+        return {}
     resultados = buscar_con_distancia(pregunta, k)
     for dist, _, meta in resultados:
         log.debug("dist=%.3f %s [%s] %s", dist, "OK" if dist <= max_dist else "--",

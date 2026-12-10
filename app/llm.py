@@ -1,20 +1,17 @@
 import logging
 import os
 import time
+from dataclasses import replace
 
 import ollama
 from dotenv import load_dotenv
 
 load_dotenv()
 
+# Modelo, temperatura, prompt, etc. ya no se leen aquí: viven en app/settings.py
+# (se cambian en vivo desde la página o /admin). Esto queda por compatibilidad.
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")
-# Cuánto tiempo Ollama mantiene el modelo cargado en VRAM entre mensajes.
-# Con el default (5 min) la primera respuesta tras un rato sin mensajes tarda más.
-OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
-
-# Qué se imprime de cada llamada al LLM (se ve en journalctl -u biaani-bot -f):
-#   0 = nada · 1 = resumen (rol, largo y inicio de cada mensaje) · 2 = TODO el texto
-LOG_LLM = int(os.getenv("LOG_LLM", "1"))
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")  # lo usan los embeddings (rag.py)
 
 log = logging.getLogger("biaani.llm")
 
@@ -30,16 +27,18 @@ def cliente_de(host: str | None) -> ollama.Client:
     return _clientes[host]
 
 
-cliente = cliente_de(None)
+cliente = cliente_de(None)   # el de OLLAMA_HOST (embeddings, benchmark)
 
 # Para proveedor "openai" (cualquier API compatible: OpenAI, Groq, OpenRouter, LM Studio, vLLM).
 # La llave solo vive en el .env, nunca en la base ni en el panel.
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 
 
+# Prompt por DEFAULT (sin versiones en bot_ajustes). El que se usa de verdad se
+# cambia desde la página o /admin.
 # Reglas cortas y concretas: los modelos chicos (2-3B) siguen mejor
 # una lista numerada que un párrafo.
-SYSTEM_PROMPT = """Eres el asistente de Biaani STEAM Maker Space (Oaxaca) y atiendes por WhatsApp y Telegram.
+SYSTEM_PROMPT = """Eres el asistente de Biaani STEAM Maker Space (Oaxaca) y atiendes por WhatsApp, Telegram y la página web.
 
 Reglas:
 1. Sobre Biaani responde SOLO con la información de <informacion_oficial>. Si el dato no está ahí, dilo y ofrece que una persona del equipo lo confirma por WhatsApp. Nunca inventes precios, horarios, fechas, edades, direcciones ni políticas.
@@ -75,69 +74,89 @@ def generate_response(
     model: str = None,
     company_context: dict = None,
     conversation_summary: str = "",
-    ajustes: dict | None = None,
+    cfg=None,
 ) -> str:
-    """ajustes: los del panel (app/ajustes.py). Sin ellos, los de siempre del .env."""
-    a = ajustes or {}
-    modelo = model or a.get("modelo") or OLLAMA_MODEL
+    """cfg = foto de settings.actual() tomada al llegar el mensaje (no cambia a media respuesta)."""
+    from app import settings
+    cfg = cfg or settings.actual()
+    if model and model != cfg.modelo:   # --model del chat de consola
+        cfg = replace(cfg, modelo=model)
+    return generate_response_detalle(messages, company_context, conversation_summary, cfg)[0]
+
+
+def generate_response_detalle(messages: list, company_context: dict = None,
+                              conversation_summary: str = "", cfg=None):
+    """Igual que generate_response pero devuelve también la respuesta cruda de Ollama (métricas)."""
+    from app import settings
+    cfg = cfg or settings.actual()
+
+    # Cómo se apaga el thinking: lo eligió la autoprueba (app/verificar_modelo.py)
+    from app.verificar_modelo import MODOS
+    think, sufijo = MODOS.get(cfg.modo_thinking, MODOS["api"])
+    if cfg.proveedor == "openai":
+        think, sufijo = None, ""
 
     system_message = {
         "role": "system",
-        "content": (a.get("system_prompt") or SYSTEM_PROMPT) + "\n\n"
-                   + armar_contexto(company_context, conversation_summary),
+        # El interruptor /no_think de Qwen3 va al final, igual que en la prueba
+        "content": cfg.system_prompt + "\n\n" + armar_contexto(company_context, conversation_summary) + sufijo,
     }
 
     enviados = [system_message, *messages]
-    log_entrada(modelo, enviados, company_context)
+    log_entrada(cfg, enviados, company_context)
     t0 = time.perf_counter()
 
     try:
-        if a.get("proveedor") == "openai":
-            respuesta, response = _chat_openai(modelo, enviados, a)
+        if cfg.proveedor == "openai":
+            response = _chat_openai(enviados, cfg)
         else:
-            response = cliente_de(a.get("host")).chat(
-                model=modelo,
+            response = cliente_de(cfg.host).chat(
+                model=cfg.modelo,
                 messages=enviados,
-                think=False,
-                keep_alive=a.get("keep_alive") or OLLAMA_KEEP_ALIVE,
+                keep_alive=cfg.keep_alive,
+                **({"think": think} if think is not None else {}),
                 options={
-                    "temperature": a.get("temperatura", 0.2),
-                    "top_p": a.get("top_p", 0.9),
-                    "num_ctx": a.get("num_ctx", 6144),
-                    # Holgura para no cortar a media frase; la brevedad la pide el prompt
-                    "num_predict": a.get("num_predict", 300),
+                    "temperature": cfg.temperatura,
+                    "top_p": cfg.top_p,
+                    "repeat_penalty": cfg.repeat_penalty,
+                    "num_ctx": cfg.num_ctx,
+                    "num_predict": cfg.num_predict,
                 },
             )
-            respuesta = response["message"]["content"].strip()
     except Exception:
         # Lo típico: Ollama apagado (connection refused), el modelo no está descargado o la API falló
         log.error("Falló la llamada al LLM (proveedor %s, modelo %s, host %s) tras %.1f s",
-                  a.get("proveedor") or "ollama", modelo,
-                  a.get("host") or os.getenv("OLLAMA_HOST") or "localhost:11434",
+                  cfg.proveedor, cfg.modelo, cfg.host or os.getenv("OLLAMA_HOST") or "localhost:11434",
                   time.perf_counter() - t0)
         raise
 
-    log_salida(respuesta, response, time.perf_counter() - t0)
-    return respuesta
+    crudo = response["message"]["content"] or ""
+    if settings.tiene_thinking(response):
+        # Red de seguridad: nunca mandarle al cliente el razonamiento interno
+        log.warning("El modelo %s devolvió thinking pese a think=False; se quita de la respuesta.",
+                    cfg.modelo)
+    respuesta = settings.quitar_thinking(crudo)
+    log_salida(cfg, respuesta, response, time.perf_counter() - t0)
+    return respuesta, response
 
 
-def _chat_openai(modelo: str, enviados: list, a: dict):
-    """POST {host}/chat/completions de una API compatible con OpenAI."""
+def _chat_openai(enviados: list, cfg) -> dict:
+    """POST {host}/chat/completions de una API compatible con OpenAI. Devuelve la forma de Ollama."""
     import httpx
 
-    host = (a.get("host") or "https://api.openai.com/v1").rstrip("/")
+    host = (cfg.host or "https://api.openai.com/v1").rstrip("/")
     r = httpx.post(
         f"{host}/chat/completions",
         headers={"Authorization": f"Bearer {LLM_API_KEY}"} if LLM_API_KEY else {},
-        json={"model": modelo, "messages": enviados, "temperature": a.get("temperatura", 0.2),
-              "top_p": a.get("top_p", 0.9), "max_tokens": a.get("num_predict", 300)},
+        json={"model": cfg.modelo, "messages": enviados, "temperature": cfg.temperatura,
+              "top_p": cfg.top_p, "max_tokens": cfg.num_predict},
         timeout=120,
     )
     r.raise_for_status()
     d = r.json()
     uso = d.get("usage") or {}
-    return (d["choices"][0]["message"]["content"] or "").strip(), {
-        "prompt_eval_count": uso.get("prompt_tokens"), "eval_count": uso.get("completion_tokens")}
+    return {"message": {"role": "assistant", "content": d["choices"][0]["message"]["content"] or ""},
+            "prompt_eval_count": uso.get("prompt_tokens"), "eval_count": uso.get("completion_tokens")}
 
 
 # ==========================================
@@ -148,10 +167,10 @@ def _corto(texto: str, n: int = 90) -> str:
     return texto if len(texto) <= n else texto[:n] + "…"
 
 
-def log_entrada(modelo: str, enviados: list, company_context: dict | None):
-    if not LOG_LLM:
+def log_entrada(cfg, enviados: list, company_context: dict | None):
+    if not cfg.log_llm:
         return
-    log.info(f"──── entrada → {modelo} · {len(enviados)} mensajes "
+    log.info(f"──── entrada → {cfg.modelo} · {len(enviados)} mensajes "
              f"(1 system + {len(enviados) - 1} de historial/pregunta)")
     if company_context:
         log.info(f"fragmentos RAG: {' | '.join(company_context)}")
@@ -160,16 +179,16 @@ def log_entrada(modelo: str, enviados: list, company_context: dict | None):
     for i, m in enumerate(enviados):
         contenido = m.get("content") or ""
         vacio = "  ⚠ VACÍO" if not contenido.strip() else ""
-        if LOG_LLM >= 2:
+        if cfg.log_llm >= 2:
             log.info(f"[{i}] {m['role']} ({len(contenido)} chars){vacio}:\n{contenido}\n")
         else:
             muestra = "(reglas + contexto)" if m["role"] == "system" else _corto(contenido)
             log.info(f"[{i}] {m['role']:9} {len(contenido):5} chars{vacio}  {muestra}")
 
 
-def log_salida(respuesta: str, r, segundos: float):
-    if not LOG_LLM:
+def log_salida(cfg, respuesta: str, r, segundos: float):
+    if not cfg.log_llm:
         return
     log.info(f"──── salida en {segundos:.2f} s · leyó {r.get('prompt_eval_count')} tokens, "
              f"generó {r.get('eval_count')} tokens")
-    log.info(f"respuesta: {respuesta if LOG_LLM >= 2 else _corto(respuesta, 200)}")
+    log.info(f"respuesta: {respuesta if cfg.log_llm >= 2 else _corto(respuesta, 200)}")

@@ -7,6 +7,7 @@ import httpx
 from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 
 load_dotenv()  # primero se lee el .env, y solo después las variables
@@ -21,6 +22,8 @@ from app.database.connection import connect_db, close_db
 from app.database.initialize import initialize_database
 from app import rag
 from app.tailscale import revisar_funnel
+from app import settings
+from app.admin import router as admin_router, revisar_token_al_arrancar
 
 from app.conversation import process_incoming_message
 from app.web_chat import router as web_router
@@ -62,6 +65,7 @@ async def lifespan(app: FastAPI):
 
     # 0. Avisos de configuración: no detienen el arranque
     revisar_config_whatsapp()
+    revisar_token_al_arrancar()
     await asyncio.to_thread(revisar_funnel)
 
     # 1. Conectar PostgreSQL
@@ -78,6 +82,11 @@ async def lifespan(app: FastAPI):
 
         # 3. Indexar los md del submódulo en Chroma (solo si cambiaron)
         await asyncio.to_thread(rag.indexar)
+
+        # 3b. Ajustes en vivo (bot_ajustes) + autoprueba del modelo en segundo
+        #     plano: el webhook ya contesta 200 a Meta y los mensajes esperan
+        #     a que termine (ver app/settings.py).
+        tareas = [limpieza, *await settings.cargar()]
 
         # 4. Iniciar Telegram
         tg = construir_app()
@@ -96,6 +105,8 @@ async def lifespan(app: FastAPI):
 
         finally:
             log_app.info("Deteniendo servidor Biaani...")
+            for t in tareas:
+                t.cancel()
             await tg.updater.stop()
             await tg.stop()
             await tg.shutdown()
@@ -112,6 +123,20 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+# Página de admin del sitio web → /admin (ver app/admin.py)
+app.include_router(admin_router)
+
+# Solo si la página de admin llama DIRECTO desde el navegador (otro dominio).
+# Si la llama el backend del sitio, déjalo vacío.
+ADMIN_CORS_ORIGINS = [o.strip() for o in os.getenv("ADMIN_CORS_ORIGINS", "").split(",") if o.strip()]
+if ADMIN_CORS_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=ADMIN_CORS_ORIGINS,
+        allow_methods=["GET", "PATCH", "POST", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "X-Admin-Usuario"],
+    )
 
 # Canal "web": la burbuja de chat de la página (requiere WEB_CHAT_TOKEN en el .env)
 app.include_router(web_router)
@@ -205,7 +230,7 @@ async def procesar(data: dict):
 
                     # Si el mensaje ya fue procesado, no responder otra vez
                     if respuesta is None:
-                        log.info("Mensaje %s duplicado (Meta lo reintentó), no se contesta.", message_id[-8:])
+                        log.info("Mensaje %s sin respuesta (duplicado o piloto automático apagado).", message_id[-8:])
                         continue
 
                     log.debug("Respuesta generada en %.1f s", time.perf_counter() - t0)

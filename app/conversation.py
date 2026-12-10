@@ -1,15 +1,13 @@
 import asyncio
 import logging
-import os
 
 from app.database.connection import get_pool
-from app import ajustes, rag
+from app import rag
+from app import settings
 from app.llm import generate_response
 
-
-# Mensajes (usuario + bot) que se le pasan al LLM como memoria de la conversación.
-# Ahora se calibra desde el panel de la página (ajustes "historial"); este es el valor del .env.
-MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "10"))
+# Memoria (cfg.historial), RAG, modelo y piloto automático vienen de los ajustes
+# en vivo (app/settings.py): se cambian desde la página o /admin.
 
 log = logging.getLogger("biaani.memoria")
 
@@ -24,11 +22,19 @@ async def process_incoming_message(
     """
     Procesa un mensaje recibido desde WhatsApp o Telegram.
     Guarda tanto el mensaje del usuario como la respuesta del asistente.
+
+    Toma UNA foto de la configuración al empezar (cfg) y la usa hasta el final:
+    si en la página de admin cambian el modelo o el prompt a media respuesta,
+    esta respuesta no se corta. Si hay una autoprueba en curso, espera aquí.
     """
+    async with settings.turno() as cfg:
+        return await _procesar(cfg, platform, platform_user_id, display_name,
+                               text, platform_message_id)
+
+
+async def _procesar(cfg, platform, platform_user_id, display_name, text, platform_message_id):
 
     pool = get_pool()
-    a = await ajustes.actuales()          # modelo, temperatura, prompt… (panel de la página)
-    max_historial = a["historial"]
 
     async with pool.acquire() as conn:
 
@@ -106,14 +112,14 @@ async def process_incoming_message(
                 WHERE conversation_id = $1
                 ORDER BY created_at DESC, id DESC
                 LIMIT $2;
-            """, conversation_id, max_historial)
+            """, conversation_id, cfg.historial)
 
     log.info("%s:%s → user_id=%s conversation_id=%s · %d mensajes recuperados (límite %d) · resumen %d chars",
              platform, platform_user_id, user_id, conversation_id, len(rows),
-             max_historial, len(summary or ""))
+             cfg.historial, len(summary or ""))
 
     # Piloto automático apagado desde el panel: el mensaje queda guardado y nadie contesta
-    if not a["piloto_automatico"]:
+    if not cfg.piloto_automatico:
         log.info("piloto automático APAGADO: no se contesta a %s:%s", platform, platform_user_id)
         return None
 
@@ -132,16 +138,17 @@ async def process_incoming_message(
     #    como "¿y cuánto cuesta?" encuentre el taller del que se venía hablando.
     anteriores = [m["content"] for m in messages[:-1] if m["role"] == "user"]
     consulta = "\n".join(anteriores[-1:] + [text])
-    company_context = await asyncio.to_thread(rag.buscar, consulta, a["rag_top_k"], a["rag_max_dist"])
+    company_context = await asyncio.to_thread(
+        rag.buscar, consulta, cfg.rag_top_k, cfg.rag_max_dist)
 
     # 6. Generar respuesta sin bloquear el event loop
     respuesta = await asyncio.to_thread(
         generate_response,
         messages,
-        a["modelo"],
+        None,
         company_context,
         summary,
-        a
+        cfg
     )
 
     # 7. Guardar respuesta del asistente

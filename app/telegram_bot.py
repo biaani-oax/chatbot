@@ -69,9 +69,9 @@ async def responder(
             platform_message_id=f"{usuario.id}:{mensaje.message_id}"
         )
 
-        # Un mensaje duplicado no genera otra respuesta
+        # Un mensaje duplicado (o con piloto automático apagado) no genera respuesta
         if respuesta is None:
-            log.info("Mensaje %s duplicado, no se contesta.", mensaje.message_id)
+            log.info("Mensaje %s sin respuesta (duplicado o piloto automático apagado).", mensaje.message_id)
         else:
             await mensaje.reply_text(respuesta)
             log.info("→ enviado a %s en %.1f s (%s chars): %s", usuario.id,

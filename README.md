@@ -1,56 +1,28 @@
-# Chatbot Biaani (WhatsApp + Telegram)
+# Chatbot Biaani (WhatsApp + Telegram + web)
 
-Asistente de la academia Biaani: contesta dudas de clientes por WhatsApp (Meta Cloud API) y Telegram con un LLM local (Ollama). Solo usa la información oficial de los `.md` del repo de conocimiento.
+Asistente de la academia Biaani: contesta dudas de clientes por WhatsApp (Meta Cloud API), Telegram y la burbuja de chat de la página, con un LLM local (Ollama) o una API compatible con OpenAI. Solo usa la información oficial de los `.md` del repo de conocimiento.
 
 ---
 
-## 📍 Dónde estoy: rama `benchmark`
+## 📍 Dónde estoy: `main` (todo unido)
 
 | | |
 |---|---|
-| **Objetivo** | Medir qué combinación de modelo, prompt, parámetros, conocimiento y vectorización contesta mejor y más rápido, con un reporte calificado (0-100 por aspecto + total ponderado). |
-| **Estado** | Código listo y probado con un Ollama simulado. **Falta correrlo en el servidor.** |
-| **Termina cuando** | Hay un reporte con `qwen2.5:3b-instruct` vs `qwen3:4b` y se decide la configuración → PR → merge. |
+| **Objetivo** | Tener en `main` los ajustes en vivo de la página (#7), la configuración en vivo con autoprueba (#5/#8) y el benchmark (#6) funcionando juntos, con **una sola** tabla de ajustes (`bot_ajustes`). |
+| **Estado** | Unido y probado con Postgres real y un Ollama simulado. **Falta probar en el servidor.** |
+| **Termina cuando** | En el servidor: el arranque muestra `Autoprueba OK`, un cambio de modelo desde la página o `/admin` se prueba y se aplica sin reiniciar, y la burbuja web contesta. |
 
-### Pendientes de esta rama
-Ver `bench/README.md` (uso, calificaciones y pendientes).
+### Pendientes
+- [ ] `git pull` en el servidor y `sudo systemctl restart biaani-bot`; ver `journalctl -u biaani-bot -f | grep -iE "ajustes|autoprueba"`
+- [ ] Agregar `ADMIN_TOKEN` al `.env` (solo si vas a usar la API `/admin`; la página no la necesita)
+- [ ] Desde la página, cambiar a `qwen3:4b` y revisar en el log (o en `GET /admin/estado`) qué modo de thinking eligió
+- [ ] Correr el benchmark (ver `bench/README.md`)
 
-### Qué cambia
-- **`bench/matriz.toml`** (nuevo): qué se prueba (modelos, prompts, parámetros, conocimiento, embeddings) y pesos/umbrales de la calificación.
-- **`bench/run.py`**: corre la matriz; `--plan`, `--rapido`, `--solo-rag`, `--llm`, `--tipo`, `--rep`.
-- **`bench/indice.py`**, **`bench/calificar.py`**, **`bench/reporte.py`** (nuevos): índices de prueba, revisiones y calificaciones, reporte (`reporte.md`, CSV y JSON).
-- **`app/verificar_modelo.py`** (nuevo): comprueba que un modelo no esté en modo thinking (`think=False` vs `/no_think`). `python -m app.verificar_modelo qwen3:4b`.
-- **`bench/prompts/ejemplos.txt`** (nuevo): prompt con ejemplos de estilo.
-
-### Pendientes de `tailscale-systemd` (ya en `main`)
-## 📍 Dónde estoy: rama `logs-funnel`
-
-| | |
-|---|---|
-| **Objetivo** | Que el bot **avise** si Tailscale Funnel no está publicando su puerto (antes WhatsApp quedaba mudo sin ningún log) y tener logs completos para depurar desde `journalctl`. |
-| **Estado** | Código listo, en revisión (PR). |
-| **Termina cuando** | Al reiniciar el servicio, `journalctl -u biaani-bot` muestra la URL del webhook (o el aviso de Funnel), y cada mensaje de WhatsApp/Telegram deja su línea de entrada y salida → merge. |
-
-- [ ] Activar Funnel en la consola de Tailscale (ver **Exponer el webhook**)
-- [ ] `tailscale funnel --bg 8000` y abrir `https://<tu-maquina>.<tailnet>.ts.net/` en el navegador del celular (fuera de la tailnet)
-- [ ] Instalar el servicio (ver **Servicio**) y detener el uvicorn manual
-- [ ] Cambiar la URL del webhook en Meta y verificar
-- [ ] Mensaje de prueba por WhatsApp y Telegram
-- [ ] `sudo reboot` y confirmar que todo vuelve solo
-- [ ] Apagar/borrar ngrok
-### Pendientes de esta rama
-- [ ] Probar `./deploy/instalar.sh` en el servidor (con el servicio ya instalado, solo debe actualizar y reiniciar)
-- [ ] `git pull` en el servidor, `sudo systemctl restart biaani-bot` y revisar `journalctl -u biaani-bot -n 50`
-- [ ] Con Funnel apagado debe salir `WARNING ... Tailscale Funnel NO está configurado`; con `sudo tailscale funnel --bg 8000` debe salir `Tailscale Funnel OK → ... /webhook`
-- [ ] Mensaje de prueba por WhatsApp y Telegram: se ven `←` (entrada) y `→` (salida)
-
-### Qué cambia
-- **`deploy/instalar.sh`** (nuevo): instalación completa en un comando (venv, base, Funnel, servicio systemd, primer arranque). El README conserva los pasos manuales.
-- **`app/logs.py`** (nuevo): logging con `LOG_LEVEL`. Sin hora duplicada en journalctl. Silencia `httpx` (imprimía el token de Telegram en cada sondeo).
-- **`app/tailscale.py`** (nuevo): al arrancar lee `tailscale funnel status --json` y avisa si Funnel no está, si solo es `serve` (privado a la tailnet) o si apunta a otro puerto. Si está bien, escribe la URL pública del webhook.
-- **`app/api.py`**: aviso si faltan variables de Meta; log de verificación del webhook (y por qué falló), de cada mensaje entrante/saliente y de los errores de Meta con su código; traceback completo en errores.
-- **`app/telegram_bot.py`**: log de entrada/salida con tiempo de respuesta y manejador de errores de Telegram.
-- `print()` → `logging` en `conversation.py`, `llm.py`, `rag.py` e `initialize.py` (`LOG_LLM` sigue igual).
+### Qué se unió
+- **#7 (ajustes desde la página + canal web)** y **#5/#8 (configuración en vivo)** hacían lo mismo con dos tablas distintas (`bot_ajustes` y `bot_config`). Quedó **una**: `bot_ajustes`, la que ya usa la página. `app/ajustes.py` se reemplazó por `app/settings.py`, que agrega lo que faltaba: foto por mensaje, autoprueba al cambiar modelo/máquina/proveedor y espera de mensajes mientras tanto.
+- `app/admin.py` (API `/admin`) ahora escribe versiones en `bot_ajustes`, con las **mismas claves** que la página.
+- La autoprueba usa `verificar()` de `app/verificar_modelo.py` (benchmark, #6).
+- Nueva tabla `bot_autopruebas` con el resultado de cada autoprueba.
 
 ---
 
@@ -62,13 +34,12 @@ Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de est
 |---|---|---|
 | `minirag` | RAG con Chroma + webhook limpio | ✅ En `main` (PR #1) |
 | `instalacion-base-datos` | Script `python -m app.database.setup` y base `biaani_chatbot` | ✅ En `main` (PR #2) |
-| `tailscale-systemd` | Funnel en lugar de ngrok + servicio systemd | En revisión (PR) |
-| `benchmark` | `python -m bench.run`: matriz de modelos, prompts, parámetros, conocimiento y embeddings con reporte calificado | En pruebas (PR) |
-| `memoria` | Memoria larga: llenar `conversations.summary` (hoy siempre vacío) y guardar datos del usuario (nombre, intereses) en una tabla `perfil`, para que los recuerde aunque pasen más de 20 mensajes o días | **Prioridad media** (la memoria corta ya funciona con el historial de 20) |
+| `memoria` | Memoria larga: llenar `conversations.summary` (hoy siempre vacío) y guardar datos del usuario (nombre, intereses) en una tabla `perfil`, para que los recuerde aunque pasen más mensajes que el historial o días | **Prioridad media** (la memoria corta ya funciona con el historial; por defecto 10) |
 | `tailscale-systemd` | Funnel en lugar de ngrok + servicio systemd | ✅ En `main` (PR #3) |
-| `logs-funnel` | Logs con `LOG_LEVEL`, aviso al arrancar si Tailscale Funnel no publica el puerto, e instalador `deploy/instalar.sh` | En revisión (PR) |
-| `benchmark` | `scripts/benchmark.py`: las 10 preguntas de prueba en un archivo, correrlas contra varios LLMs y prompts, y guardar respuestas + tiempos para comparar | Por iniciar (después del merge de `minirag`) |
-| `resumen` | Llenar `conversations.summary` (hoy siempre está vacío): resumir cuando la charla pase de 10 mensajes | Idea |
+| `logs-funnel` | Logs con `LOG_LEVEL`, aviso al arrancar si Tailscale Funnel no publica el puerto, e instalador `deploy/instalar.sh` | ✅ En `main` (PR #4) |
+| `config-en-vivo` | Configuración en vivo con autoprueba de thinking al arrancar y al cambiar de modelo, API `/admin` | ✅ En `main` (PR #5 + #8) |
+| `claude/project-thread-d4p077` | Ajustes del bot desde la página (`bot_ajustes`), piloto automático y canal web (burbuja de chat) | ✅ En `main` (PR #7) |
+| `benchmark` | `python -m bench.run`: matriz de modelos, prompts, parámetros, conocimiento y embeddings con reporte calificado | ✅ En `main` (PR #6) |
 | `catalogo` | Postgres como fuente de datos que cambian: precios, promociones, talleres especiales, fechas. Ver **Plan: catálogo y datos de alumnos** | **Prioridad alta** (después de `benchmark`) |
 | `alumnos` | Datos de cada alumno (membresía, pagos, contacto, evaluaciones, guías) y qué puede consultar el bot de ellos | Después de `catalogo` |
 | `pedidos` | Registro y seguimiento de pedidos del Maker Space en Postgres (cliente, producto, estatus, anticipo, fecha de entrega). El bot puede contestar "¿cómo va mi pedido?" solo al dueño de ese pedido | Después de `catalogo` |
@@ -238,23 +209,37 @@ RAG_TOP_K=3              # fragmentos que se mandan al LLM
 RAG_MAX_DIST=1.0         # descarta fragmentos más lejanos (0 = idéntico); calibrar
 MAX_EDAD_MENSAJE=600     # segundos; mensajes más viejos no se contestan
 
+# Ajustes en vivo (ver "Ajustes en vivo"). OLLAMA_MODEL, OLLAMA_HOST, OLLAMA_KEEP_ALIVE,
+# MAX_HISTORY_MESSAGES, RAG_TOP_K, RAG_MAX_DIST y los LLM_* de aquí son solo el DEFAULT:
+# lo que se guarde desde la página o /admin (tabla bot_ajustes) gana.
+LLM_PROVEEDOR=ollama     # ollama · openai (cualquier API compatible)
+LLM_API_KEY=             # solo si el proveedor es "openai"; nunca va en la base ni en la página
+LLM_TEMPERATURE=0.2
+LLM_TOP_P=0.9
+LLM_REPEAT_PENALTY=1.1   # este no se edita en la página
+LLM_NUM_CTX=6144
+LLM_NUM_PREDICT=300
+AJUSTES_CADA=10          # segundos entre revisiones de bot_ajustes
+AUTOPRUEBA_AL_ARRANCAR=1 # 0 = no probar el modelo al arrancar (depurar rápido)
+AUTOPRUEBA_ESPERA_MAX=600  # segundos que un mensaje espera a la autoprueba antes de contestarse igual
+ADMIN_TOKEN=             # 32+ caracteres; vacío = API /admin desactivada (la página no la necesita)
+ADMIN_CORS_ORIGINS=      # solo si un navegador llama /admin directo: https://biaani.mx
+
 # Canal "web" (burbuja de chat de la página). Vacío = apagado. La MISMA llave va en
 # BOT_WEB_TOKEN de webpage/plataforma/.env (plataforma/instalar.sh la pone en los dos).
 WEB_CHAT_TOKEN=
 WEB_RETENCION_DIAS=30    # conversaciones de la burbuja sin mensajes en N días se borran (0 = nunca)
-LLM_API_KEY=             # solo si en el panel eliges proveedor "openai" (API compatible)
-AJUSTES_CADA=10          # segundos entre lecturas de los ajustes del panel
 
 # Solo para la instalación (opcional): cuenta admin de Postgres para crear usuario y base.
 # Mejor pásala con --admin-url y no la dejes guardada aquí.
 # DATABASE_ADMIN_URL=postgresql://postgres:clave_admin@localhost:5432/postgres
 ```
 
-### Ajustes desde la página y canal web
+### Canal web (burbuja de chat)
 
-- **Ajustes**: modelo, máquina (host de Ollama), temperatura, top-p, contexto, largo de respuesta, memoria, RAG, system prompt y *piloto automático* se cambian en la página (`/plataforma/admin/chatbot`). Se guardan como versiones en la tabla `bot_ajustes`; `app/ajustes.py` lee la más reciente cada `AJUSTES_CADA` s, **sin reiniciar**. Sin versiones (o si la base falla) se usan los valores del `.env` de siempre.
-- **Piloto automático apagado**: los mensajes se guardan pero el bot no contesta (preparación para el modo manual).
-- **Canal web**: `POST /web/mensaje` con el encabezado `X-Biaani-Token`. Sin la llave responde 404, aunque Funnel publique el puerto. Los visitantes se guardan como `users.platform = 'web'`; los que no escriben en `WEB_RETENCION_DIAS` (30) se borran solos al arrancar y cada 24 h. WhatsApp y Telegram no se tocan.
+`POST /web/mensaje` con el encabezado `X-Biaani-Token` (= `WEB_CHAT_TOKEN`). Sin la llave responde 404, aunque Funnel publique el puerto. La llama el servidor de la página (`webpage/plataforma`), no el navegador. Los visitantes se guardan como `users.platform = 'web'`; los que no escriben en `WEB_RETENCION_DIAS` (30) se borran solos al arrancar y cada 24 h. WhatsApp y Telegram no se tocan.
+
+Los ajustes del bot (modelo, temperatura, prompt, piloto automático...) se explican en **Ajustes en vivo**, más abajo.
 
 ### Base de datos (PostgreSQL)
 
@@ -334,7 +319,7 @@ sudo systemctl stop biaani-bot       # para depurar a mano con uvicorn --reload
 
 Depurar a mano (en VS Code): primero `sudo systemctl stop biaani-bot` (solo puede haber **un** proceso: Telegram no acepta dos con el mismo token), luego `uvicorn app.api:app --reload --host 127.0.0.1 --port 8000`, y al terminar `sudo systemctl start biaani-bot`.
 
-**Qué buscar en el log** (cada línea dice de dónde viene: `biaani.whatsapp`, `biaani.telegram`, `biaani.funnel`, `biaani.llm`, `biaani.rag`, `biaani.memoria`):
+**Qué buscar en el log** (cada línea dice de dónde viene: `biaani.whatsapp`, `biaani.telegram`, `biaani.web`, `biaani.funnel`, `biaani.llm`, `biaani.rag`, `biaani.memoria`, `biaani.ajustes`):
 
 | Línea | Qué significa |
 |---|---|
@@ -346,8 +331,63 @@ Depurar a mano (en VS Code): primero `sudo systemctl stop biaani-bot` (solo pued
 | `Meta rechazó el envío … HTTP 401` | `META_ACCESS_TOKEN` vencido |
 | `Meta no pudo entregar el mensaje … 131030` | El número no está en la lista de destinatarios de prueba de Meta |
 | Nunca aparece `Webhook:` al escribir por WhatsApp | Meta no llega al servidor: revisar Funnel y la URL del webhook en Meta |
+| `Autoprueba OK: … (modo de thinking: api)` | El modelo pasó; con qué forma se apaga el thinking |
+| `Autoprueba FALLÓ con …` | El modelo no está descargado, Ollama no responde o el modelo siempre "piensa". Sigue la versión anterior |
+| `Mensaje en espera: probando …` | Llegó un mensaje durante la autoprueba; se contesta al terminar |
+| `piloto automático APAGADO` | Se guardó el mensaje y no se contesta (lo apagaron en la página) |
 
 Probar sin WhatsApp ni Postgres: `python -m app.main` (chat en consola con el RAG).
+
+---
+
+## 🎛️ Ajustes en vivo (página y API `/admin`)
+
+**`.env` vs. base.** El `.env` es para secretos e infraestructura (tokens, `DATABASE_URL`, `EMBED_MODEL`, `LLM_API_KEY`): cambiarlo **sí** requiere `sudo systemctl restart biaani-bot`. Lo que se ajusta seguido vive en Postgres, en la tabla **`bot_ajustes`**, y se cambia **sin reiniciar**:
+
+- **Desde la página** (`/plataforma/admin/chatbot`, repo `webpage`): cada "Guardar" inserta una versión nueva. El bot revisa cada `AJUSTES_CADA` s (10) y usa la más reciente.
+- **Desde la API `/admin`** de este bot: hace lo mismo (inserta una versión) y la aplica al instante; además da el estado de la autoprueba y la lista de modelos.
+- Sin versiones (o si la base falla) se usan los valores del `.env` / código.
+
+Ajustes (mismas claves en la página y en `/admin`): `piloto_automatico`, `proveedor` (`ollama`/`openai`), `host`, `modelo`, `temperatura`, `top_p`, `num_ctx`, `num_predict`, `keep_alive`, `historial`, `rag_top_k`, `rag_max_dist`, `system_prompt`.
+
+**Por qué no se corta nada.** Cada mensaje toma una *foto* de los ajustes al llegar y la usa hasta el final. Un cambio solo afecta a los mensajes que llegan después.
+
+| Qué cambias | Qué pasa |
+|---|---|
+| Temperatura, prompt, memoria, RAG, contexto... | Instantáneo (en la siguiente revisión, ≤ 10 s). |
+| **Piloto automático** apagado | Los mensajes se guardan pero nadie contesta (para tomar el control a mano). |
+| **Modelo, máquina (`host`) o proveedor** | 1) Los mensajes nuevos **esperan** (no se pierden). 2) Los que ya se estaban contestando terminan con el modelo anterior. 3) Se libera la VRAM del modelo anterior y corre la **autoprueba** con el nuevo. 4) Si pasa, se activa esa versión y se sueltan los mensajes. Si falla, sigue la versión anterior, el log y `GET /admin/estado` dicen por qué, y esa versión no se vuelve a intentar sola (guarda otra para reintentar). |
+| Algo del `.env` | Reiniciar el servicio. |
+
+**Autoprueba** (al arrancar, al cambiar modelo/máquina/proveedor y con `POST /admin/autoprueba`): revisa que el modelo esté descargado en esa máquina y lo carga. Luego corre `verificar()` de `app/verificar_modelo.py` (la misma prueba del benchmark): una pregunta trivial en cada modo, `api` (`think=false`) → `api+texto` (además `/no_think` de Qwen3 en el prompt) → `texto` (solo `/no_think`) → `ninguno`, y se queda con el **primero que no piense** (`modo_thinking`). Si ninguno lo apaga, falla: es una variante *thinking* y hay que usar una *instruct*. Al final hace dos preguntas reales con el prompt y el RAG y guarda tiempos y tokens/s en `bot_autopruebas`. Además, `llm.py` quita cualquier `<think>…</think>` que se cuele. Con proveedor `openai` solo se hacen las preguntas reales.
+
+**Seguridad de `/admin`.** Funnel publica el puerto 8000 completo, así que `/admin` también es alcanzable desde internet; por eso exige `ADMIN_TOKEN` de 32+ caracteres (sin él, responde 503). Úsala desde el servidor (`curl`) o desde el backend de la página, nunca con el token en el navegador. Generar un token:
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+**API** (documentación interactiva en `http://127.0.0.1:8000/docs`). Todas llevan `Authorization: Bearer $ADMIN_TOKEN`; `X-Admin-Usuario` (opcional) queda como autor de la versión (`api:<usuario>`).
+
+| Ruta | Para qué |
+|---|---|
+| `GET /admin/config` | Cada ajuste con `valor` y `default`, la versión activa y el estado |
+| `PATCH /admin/config` | Cambia uno o varios ajustes (JSON) → versión nueva. Valida rangos; un nombre desconocido da 422 |
+| `DELETE /admin/config/{clave}` | Regresa un ajuste a su default → versión nueva |
+| `GET /admin/estado` | `listo` · `probando` · `error`, versión activa/rechazada y la última autoprueba |
+| `POST /admin/autoprueba` | Vuelve a probar el modelo activo (p. ej. tras actualizar Ollama) |
+| `GET /admin/modelos` | Modelos descargados en la máquina activa |
+| `GET /admin/historial` | Últimas versiones de `bot_ajustes` (quién y cuándo) y autopruebas |
+
+```bash
+T="Authorization: Bearer $(grep ^ADMIN_TOKEN .env | cut -d= -f2)"
+curl -s -H "$T" localhost:8000/admin/config | python -m json.tool
+curl -s -X PATCH -H "$T" -H "Content-Type: application/json" -d '{"temperatura": 0.4, "rag_top_k": 4}' localhost:8000/admin/config
+curl -s -X PATCH -H "$T" -H "Content-Type: application/json" -d '{"modelo": "qwen3:4b"}' localhost:8000/admin/config
+curl -s -H "$T" localhost:8000/admin/estado | python -m json.tool     # repetir hasta "listo" o "error"
+curl -s -X DELETE -H "$T" localhost:8000/admin/config/system_prompt   # prompt de vuelta al del código
+```
+
+**Límites.** Funciona con **un** proceso de uvicorn (el servicio actual). El modelo de *embeddings* sigue en el `.env`: cambiarlo obliga a reindexar (el benchmark lo compara). `python -m app.main` (chat de consola) no lee la base: usa los defaults del `.env` o `--model`.
 
 ---
 
@@ -388,11 +428,16 @@ python -m app.rag "tu pregunta"   # muestra qué fragmentos encuentra
   app/
     api.py            FastAPI: webhook de WhatsApp + arranque de Telegram
     telegram_bot.py   Bot de Telegram (polling)
+    web_chat.py       Canal web: POST /web/mensaje (burbuja de la página)
     conversation.py   Guarda mensajes en Postgres, busca en el RAG y llama al LLM
     rag.py            Indexado y búsqueda en Chroma
-    llm.py            Prompt del sistema + llamada a Ollama
+    llm.py            Prompt del sistema (default) + llamada a Ollama o API compatible con OpenAI
+    settings.py       Ajustes en vivo (bot_ajustes) + autoprueba del modelo
+    admin.py          API /admin (ajustes, estado de la autoprueba, modelos)
+    verificar_modelo.py  ¿El modelo "piensa"? (lo usan la autoprueba y el benchmark)
     main.py           Chat de prueba en consola
     database/         Conexión, tablas (initialize.py) e instalación de la base (setup.py)
+  bench/              Benchmark: python -m bench.run (ver bench/README.md)
   conocimiento/       Submódulo con los .md de la academia
   sql/                Esquema y datos iniciales
   ```
