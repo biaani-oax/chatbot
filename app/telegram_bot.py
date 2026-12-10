@@ -1,4 +1,6 @@
+import logging
 import os
+import time
 
 from dotenv import load_dotenv
 
@@ -12,17 +14,22 @@ from telegram.ext import (
 )
 
 from app.conversation import process_incoming_message
+from app.logs import corto
 
 
 load_dotenv()
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 
+log = logging.getLogger("biaani.telegram")
+
 
 async def start(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
 ):
+    if update.effective_user:
+        log.info("/start de %s", update.effective_user.id)
     await update.message.reply_text(
         "¡Hola! Soy el asistente de Biaani. "
         "¿En qué te puedo ayudar?"
@@ -45,6 +52,9 @@ async def responder(
         if parte
     )
 
+    log.info("← %s (%s): %s", usuario.id, nombre or "?", corto(mensaje.text))
+    t0 = time.perf_counter()
+
     await context.bot.send_chat_action(
         chat_id=update.effective_chat.id,
         action="typing"
@@ -60,16 +70,26 @@ async def responder(
         )
 
         # Un mensaje duplicado no genera otra respuesta
-        if respuesta is not None:
+        if respuesta is None:
+            log.info("Mensaje %s duplicado, no se contesta.", mensaje.message_id)
+        else:
             await mensaje.reply_text(respuesta)
+            log.info("→ enviado a %s en %.1f s (%s chars): %s", usuario.id,
+                     time.perf_counter() - t0, len(respuesta), corto(respuesta))
 
-    except Exception as e:
-        print("Error procesando mensaje de Telegram:", e)
+    except Exception:
+        log.exception("Error procesando mensaje de Telegram de %s (texto=%s)",
+                      usuario.id, corto(mensaje.text, 40))
 
         await mensaje.reply_text(
             "Tuve un problema al procesar tu mensaje. "
             "Intenta de nuevo."
         )
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    """Errores de Telegram fuera de los handlers (red, polling, conflicto de token...)."""
+    log.error("Error de Telegram: %r", context.error, exc_info=context.error)
 
 
 def construir_app():
@@ -87,6 +107,8 @@ def construir_app():
             responder
         )
     )
+
+    tg.add_error_handler(error_handler)
 
     return tg
 

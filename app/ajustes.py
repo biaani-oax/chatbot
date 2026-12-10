@@ -5,11 +5,14 @@ cada AJUSTES_CADA segundos (sin reiniciar el bot). Si la tabla está vacía o la
 falla, se usan los valores del .env de siempre: el bot nunca se queda sin ajustes.
 Las llaves de API no viven en la base: van en el .env (LLM_API_KEY).
 """
+import logging
 import json
 import os
 import time
 
 from app.database.connection import get_pool
+
+log = logging.getLogger("biaani.ajustes")
 
 AJUSTES_CADA = float(os.getenv("AJUSTES_CADA", "10"))   # segundos entre lecturas a la base
 
@@ -47,7 +50,7 @@ async def actuales() -> dict:
     try:
         fila = await get_pool().fetchrow("SELECT id, datos FROM bot_ajustes ORDER BY id DESC LIMIT 1")
     except Exception as e:
-        print(f"[AJUSTES] no se pudo leer bot_ajustes ({e.__class__.__name__}); sigo con los anteriores")
+        log.warning(f"no se pudo leer bot_ajustes ({e.__class__.__name__}); sigo con los anteriores")
         _leido = time.monotonic()
         return _cache or base
     datos = {}
@@ -56,7 +59,7 @@ async def actuales() -> dict:
     nuevo = {**base, **{k: v for k, v in datos.items() if k in base and v not in (None, "")}}
     vid = fila["id"] if fila else None
     if vid != _version:
-        print(f"[AJUSTES] usando versión {vid or '(.env)'}: modelo={nuevo['modelo']} "
+        log.info(f"usando versión {vid or '(.env)'}: modelo={nuevo['modelo']} "
               f"temp={nuevo['temperatura']} piloto_automatico={nuevo['piloto_automatico']}")
     _cache, _version, _leido = nuevo, vid, time.monotonic()
     return nuevo

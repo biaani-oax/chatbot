@@ -1,0 +1,140 @@
+# Matriz del benchmark: qué combinaciones se prueban y cómo se califican.
+# Copia este archivo (p. ej. bench/mi_matriz.toml) para tus propias corridas:
+#     python -m bench.run --matriz bench/mi_matriz.toml
+#
+# Cada lista ([[modelos]], [[prompts]], ...) es un eje. El benchmark prueba
+#   modo = "completo"   → todas las combinaciones (producto cartesiano)
+#   modo = "por_factor" → la primera entrada de cada eje es la BASE y se cambia
+#                         un eje a la vez (mucho más rápido; no ve interacciones)
+# Antes de correr, `python -m bench.run --plan` dice cuántas combinaciones son
+# y cuánto tardará más o menos.
+
+[general]
+modo = "completo"
+repeticiones = 2          # cada pregunta se hace N veces (tiempos más estables + consistencia)
+tipos = []                # [] = todas las preguntas; p. ej. ["precio", "seguimiento"]
+verificar_thinking = true # prueba cada modelo antes (think=False vs /no_think vs nada)
+segundos_por_llamada = 3  # solo para estimar la duración en --plan
+
+# ---------------------------------------------------------------------------
+# Modelos de chat
+#   think = false  → se manda think=False a Ollama (forma recomendada)
+#   think = "omitir" → no se manda el parámetro
+#   sufijo_sistema → texto que se pega al final del prompt del sistema
+#                    (qwen3 entiende " /no_think")
+# ---------------------------------------------------------------------------
+[[modelos]]
+nombre = "qwen2.5:3b-instruct"
+think = false
+
+[[modelos]]
+nombre = "qwen3:4b"
+think = false
+
+# Para comparar si "/no_think" en el texto hace falta además de think=False:
+# [[modelos]]
+# nombre = "qwen3:4b"
+# etiqueta = "qwen3:4b+no_think"
+# think = false
+# sufijo_sistema = " /no_think"
+
+# ---------------------------------------------------------------------------
+# Prompts del sistema. archivo = "-" usa el SYSTEM_PROMPT de app/llm.py
+# ---------------------------------------------------------------------------
+[[prompts]]
+nombre = "actual"
+archivo = "-"
+
+[[prompts]]
+nombre = "corto"
+archivo = "bench/prompts/corto.txt"
+
+# Reglas + ejemplos de estilo (few-shot). Descomenta para probarlo:
+# [[prompts]]
+# nombre = "ejemplos"
+# archivo = "bench/prompts/ejemplos.txt"
+
+# ---------------------------------------------------------------------------
+# Parámetros de generación: cualquier opción de Ollama
+# (temperature, top_p, top_k, repeat_penalty, num_ctx, num_predict, seed, ...)
+# ---------------------------------------------------------------------------
+[[parametros]]
+nombre = "actual"
+temperature = 0.2
+num_ctx = 6144
+num_predict = 300
+seed = 42
+
+# [[parametros]]
+# nombre = "ctx4k"
+# temperature = 0.2
+# num_ctx = 4096
+# num_predict = 200
+# seed = 42
+
+# ---------------------------------------------------------------------------
+# Conocimiento: carpetas de .md. carpeta = "" usa el submódulo conocimiento/
+# ---------------------------------------------------------------------------
+[[conocimiento]]
+nombre = "actual"
+carpeta = ""
+excluir = ["05_alumnos_inscritos.md"]
+
+# [[conocimiento]]
+# nombre = "ia"
+# carpeta = "bench/variantes/ia"
+# excluir = ["05_alumnos_inscritos.md"]
+
+# ---------------------------------------------------------------------------
+# Vectorización (embeddings + cómo se parten los .md + cuántos fragmentos)
+#   particion: "h3" = un fragmento por ### (como la app) · "h2" = junta los ### de cada ##
+#   prefijo_pregunta: "app" = la instrucción de app/rag.py (para qwen3-embedding)
+#   prefijo_documento: texto antes de cada fragmento (nomic usa "search_document: ")
+#   k: fragmentos por pregunta · max_dist: distancia coseno máxima · cpu: forzar CPU
+# ---------------------------------------------------------------------------
+[[embeddings]]
+nombre = "qwen3-0.6b"
+modelo = "qwen3-embedding:0.6b"
+particion = "h3"
+prefijo_pregunta = "app"
+k = 3
+max_dist = 1.0
+
+[[embeddings]]
+nombre = "qwen3-0.6b-h2"
+modelo = "qwen3-embedding:0.6b"
+particion = "h2"
+prefijo_pregunta = "app"
+k = 2
+max_dist = 1.0
+
+# Otros modelos de embeddings (bájalos antes con `ollama pull`):
+# [[embeddings]]
+# nombre = "nomic"
+# modelo = "nomic-embed-text"
+# particion = "h3"
+# prefijo_pregunta = "search_query: "
+# prefijo_documento = "search_document: "
+# k = 3
+# max_dist = 1.0
+
+# ---------------------------------------------------------------------------
+# Calificación. Pesos relativos (no tienen que sumar 100). Un aspecto que no
+# se puede medir (p. ej. consistencia con repeticiones = 1) se ignora y los
+# demás se reparten su peso.
+# ---------------------------------------------------------------------------
+[pesos]
+exactitud = 30      # la respuesta trae el dato correcto
+veracidad = 25      # no inventa: ni frases prohibidas ni números que no están en los .md
+recuperacion = 15   # el RAG encuentra el fragmento correcto (y no mete ruido en un "hola")
+velocidad = 12      # tiempo total (búsqueda + LLM), p50 y p90
+formato = 8         # sin markdown, sin mencionar "el contexto", sin <think>, no cortada
+concision = 5       # respuestas cortas (WhatsApp) = menos tokens y menos espera
+consistencia = 5    # misma calidad al repetir la misma pregunta
+
+# Límites para pasar métricas a 0-100: [valor que vale 100, valor que vale 0]
+[umbrales]
+latencia_p50_s = [2.0, 10.0]
+latencia_p90_s = [4.0, 15.0]
+tokens_respuesta = [60, 250]
+max_caracteres = 500    # una respuesta más larga cuenta como mal formato

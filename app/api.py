@@ -1,6 +1,7 @@
 import os
 import time
 import asyncio
+import logging
 import httpx
 
 from contextlib import asynccontextmanager
@@ -10,12 +11,16 @@ from fastapi.responses import PlainTextResponse
 
 load_dotenv()  # primero se lee el .env, y solo después las variables
 
+from app.logs import configurar_logs, corto
+configurar_logs()  # antes de importar el resto, para que todos usen el mismo formato
+
 from app.telegram_bot import construir_app
 #from app.llm import generate_response
 
 from app.database.connection import connect_db, close_db
 from app.database.initialize import initialize_database
 from app import rag
+from app.tailscale import revisar_funnel
 
 from app.conversation import process_incoming_message
 from app.web_chat import router as web_router
@@ -31,14 +36,37 @@ GRAPH_VERSION = os.getenv("GRAPH_VERSION", "v26.0")
 # Meta reintenta entregar webhooks hasta por días si el servidor estaba apagado.
 # Mensajes más viejos que esto se ignoran (ni se guardan ni se contestan) (evita respuestas "fantasma").
 MAX_EDAD_MENSAJE = int(os.getenv("MAX_EDAD_MENSAJE", "600"))  # segundos
+
+log = logging.getLogger("biaani.whatsapp")
+log_app = logging.getLogger("biaani")
+
+
+def revisar_config_whatsapp():
+    faltan = [nombre for nombre, valor in [
+        ("META_VERIFY_TOKEN", VERIFY_TOKEN),
+        ("META_ACCESS_TOKEN", WHATSAPP_TOKEN),
+        ("WHATSAPP_PHONE_NUMBER_ID", PHONE_NUMBER_ID),
+    ] if not valor]
+    if faltan:
+        log.warning("Faltan en el .env: %s. WhatsApp no podrá verificar el webhook o responder.",
+                    ", ".join(faltan))
+    else:
+        log.info("WhatsApp configurado (número %s, Graph %s).", PHONE_NUMBER_ID, GRAPH_VERSION)
 # ==========================================
 # INICIALIZACIÓN DE TELEGRAM
 # ==========================================
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
+    log_app.info("Iniciando servidor Biaani (LOG_LEVEL=%s)...", os.getenv("LOG_LEVEL", "INFO").upper())
+
+    # 0. Avisos de configuración: no detienen el arranque
+    revisar_config_whatsapp()
+    await asyncio.to_thread(revisar_funnel)
+
     # 1. Conectar PostgreSQL
     await connect_db()
+    log_app.info("PostgreSQL conectado.")
 
     try:
         # 2. Inicializar tablas y datos
@@ -60,13 +88,14 @@ async def lifespan(app: FastAPI):
 
         app.state.telegram_app = tg
 
-        print("Telegram iniciado correctamente.")
-        print("Servidor Biaani listo.")
+        log_app.info("Telegram iniciado (polling) como @%s.", tg.bot.username)
+        log_app.info("Servidor Biaani listo.")
 
         try:
             yield
 
         finally:
+            log_app.info("Deteniendo servidor Biaani...")
             await tg.updater.stop()
             await tg.stop()
             await tg.shutdown()
@@ -101,18 +130,28 @@ def normalizar_mx(numero: str) -> str:
 async def enviar_whatsapp(destino: str, texto: str):
     destino = normalizar_mx(destino)
     url = f"https://graph.facebook.com/{GRAPH_VERSION}/{PHONE_NUMBER_ID}/messages"
-    async with httpx.AsyncClient(timeout=30) as client:
-        r = await client.post(
-            url,
-            headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"},
-            json={
-                "messaging_product": "whatsapp",
-                "to": destino,
-                "type": "text",
-                "text": {"body": texto[:4000]},
-            },
-        )
-        print("Envío a WhatsApp:", r.status_code, r.text)
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"},
+                json={
+                    "messaging_product": "whatsapp",
+                    "to": destino,
+                    "type": "text",
+                    "text": {"body": texto[:4000]},
+                },
+            )
+    except httpx.HTTPError as e:
+        log.error("No se pudo enviar a %s (sin respuesta de Meta): %r", destino, e)
+        return
+
+    if r.is_success:
+        log.info("→ enviado a %s (%s chars): %s", destino, len(texto), corto(texto))
+        log.debug("Respuesta de Meta: %s", r.text)
+    else:
+        # 401 = token vencido; 131030 = número no está en la lista de prueba; etc.
+        log.error("Meta rechazó el envío a %s: HTTP %s %s", destino, r.status_code, r.text)
 # ==========================================
 # PROCESAMIENTO DE MENSAJES
 # ==========================================
@@ -142,12 +181,17 @@ async def procesar(data: dict):
                 message_id = msg.get("id")
 
                 if not numero or not texto or not message_id:
+                    log.warning("Mensaje incompleto ignorado: %s", msg)
                     continue
 
                 edad = time.time() - int(msg.get("timestamp", time.time()))
                 if edad > MAX_EDAD_MENSAJE:
-                    print(f"[WA] Mensaje atrasado ({int(edad)} s) de {numero}, no se contesta: {texto[:40]!r}")
+                    log.warning("Mensaje atrasado (%d s) de %s, no se contesta: %s",
+                                int(edad), numero, corto(texto, 40))
                     continue
+
+                log.info("← %s (%s): %s", numero, contactos.get(numero) or "?", corto(texto))
+                t0 = time.perf_counter()
 
                 try:
 
@@ -161,13 +205,16 @@ async def procesar(data: dict):
 
                     # Si el mensaje ya fue procesado, no responder otra vez
                     if respuesta is None:
+                        log.info("Mensaje %s duplicado (Meta lo reintentó), no se contesta.", message_id[-8:])
                         continue
 
+                    log.debug("Respuesta generada en %.1f s", time.perf_counter() - t0)
                     await enviar_whatsapp(numero, respuesta.strip())
 
-                except Exception as e:
+                except Exception:
 
-                    print("Error procesando mensaje de WhatsApp:", e)
+                    log.exception("Error procesando mensaje de WhatsApp de %s (id=%s, texto=%s)",
+                                  numero, message_id[-8:], corto(texto, 40))
 
                     await enviar_whatsapp(
                         numero,
@@ -187,8 +234,16 @@ async def verify_webhook(request: Request):
     token = request.query_params.get("hub.verify_token")
     challenge = request.query_params.get("hub.challenge")
 
-    if mode == "subscribe" and token == VERIFY_TOKEN:
+    if not VERIFY_TOKEN:
+        log.error("Meta intentó verificar el webhook pero falta META_VERIFY_TOKEN en el .env.")
+    elif mode == "subscribe" and token == VERIFY_TOKEN:
+        log.info("Webhook verificado por Meta (desde %s).", request.client.host if request.client else "?")
         return PlainTextResponse(challenge)
+    elif mode != "subscribe":
+        log.warning("Verificación del webhook rechazada: hub.mode=%r (se esperaba 'subscribe').", mode)
+    else:
+        log.warning("Verificación del webhook rechazada: hub.verify_token no coincide con "
+                    "META_VERIFY_TOKEN del .env (llegó %d caracteres).", len(token or ""))
 
     raise HTTPException(status_code=403, detail="Verificación incorrecta")
 # ==========================================
@@ -196,7 +251,12 @@ async def verify_webhook(request: Request):
 # ==========================================
 @app.post("/webhook")
 async def receive_webhook(request: Request, background: BackgroundTasks):
-    data = await request.json()
+    try:
+        data = await request.json()
+    except ValueError:
+        log.warning("POST /webhook con cuerpo que no es JSON; se ignora.")
+        raise HTTPException(status_code=400, detail="JSON inválido")
+    log.debug("Webhook recibido: %s", data)
     describir_evento(data)
     background.add_task(procesar, data)
     return {"status": "received"}
@@ -211,10 +271,18 @@ def describir_evento(data: dict):
     for entry in data.get("entry", []):
         for change in entry.get("changes", []):
             value = change.get("value", {})
+            hubo_algo = False
             for m in value.get("messages", []):
-                print(f"[WA] Mensaje {m.get('type')} de {m.get('from')} id={m.get('id', '')[-8:]}")
+                hubo_algo = True
+                log.info("Webhook: mensaje %s de %s id=%s", m.get("type"), m.get("from"), m.get("id", "")[-8:])
             for st in value.get("statuses", []):
-                print(f"[WA]   estado '{st.get('status')}' de mensaje enviado id={st.get('id', '')[-8:]}")
+                hubo_algo = True
                 if st.get("status") == "failed":
-                    print("[WA]   ERROR de envío:", st.get("errors"))
+                    log.error("Meta no pudo entregar el mensaje id=%s a %s: %s",
+                              st.get("id", "")[-8:], st.get("recipient_id"), st.get("errors"))
+                else:
+                    log.debug("Webhook: estado '%s' de mensaje enviado id=%s",
+                              st.get("status"), st.get("id", "")[-8:])
+            if not hubo_algo:
+                log.info("Webhook sin mensajes ni estados (campo '%s').", change.get("field"))
 

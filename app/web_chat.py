@@ -10,6 +10,7 @@ como users.platform = 'web'. Las conversaciones web sin mensajes en WEB_RETENCIO
 (30 por defecto) se borran solas una vez al día. Pendiente: pasar la conversación a
 WhatsApp/Telegram si la persona sigue por ahí.
 """
+import logging
 import asyncio
 import hmac
 import os
@@ -20,6 +21,8 @@ from pydantic import BaseModel, Field
 
 from app.conversation import process_incoming_message
 from app.database.connection import get_pool
+
+log = logging.getLogger("biaani.web")
 
 WEB_CHAT_TOKEN = os.getenv("WEB_CHAT_TOKEN", "")
 WEB_RETENCION_DIAS = int(os.getenv("WEB_RETENCION_DIAS", "30"))   # 0 = nunca borrar
@@ -38,7 +41,7 @@ async def mensaje_web(request: Request, m: MensajeWeb):
         raise HTTPException(status_code=404)
     if not re.fullmatch(r"[A-Za-z0-9_-]+", m.visitante):
         raise HTTPException(status_code=422, detail="visitante no válido")
-    print(f"[WEB] Mensaje de {m.visitante[:10]}…: {m.texto[:60]!r}")
+    log.info(f"Mensaje de {m.visitante[:10]}…: {m.texto[:60]!r}")
     respuesta = await process_incoming_message(
         platform="web",
         platform_user_id=m.visitante,
@@ -65,7 +68,7 @@ async def borrar_web_viejas() -> int:
         SELECT count(*) FROM viejos
     """, WEB_RETENCION_DIAS)
     if borrados:
-        print(f"[WEB] Borradas {borrados} conversaciones web sin actividad en {WEB_RETENCION_DIAS} días")
+        log.info(f"Borradas {borrados} conversaciones web sin actividad en {WEB_RETENCION_DIAS} días")
     return borrados
 
 
@@ -75,5 +78,5 @@ async def limpiar_cada_dia():
         try:
             await borrar_web_viejas()
         except Exception as e:
-            print(f"[WEB] No se pudieron borrar conversaciones viejas: {e}")
+            log.warning(f"No se pudieron borrar conversaciones viejas: {e}")
         await asyncio.sleep(24 * 3600)

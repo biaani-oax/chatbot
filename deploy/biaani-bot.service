@@ -1,5 +1,5 @@
 # Servicio systemd del chatbot Biaani.
-# Instalar (ver README, sección "Servicio"):
+# Lo instala deploy/instalar.sh (ajusta usuario, ruta y puerto). A mano (ver README, sección "Servicio"):
 #   sudo cp deploy/biaani-bot.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now biaani-bot
 [Unit]

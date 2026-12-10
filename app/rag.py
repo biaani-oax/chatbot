@@ -13,6 +13,7 @@ Uso manual (reindexar a la fuerza):
     python -m app.rag "¿cuánto cuesta la membresía?"
 """
 import hashlib
+import logging
 import os
 import re
 from pathlib import Path
@@ -33,6 +34,8 @@ TOP_K = int(os.getenv("RAG_TOP_K", "3"))
 # Calíbralo con:  python -m app.rag "tu pregunta"  (muestra la distancia)
 MAX_DIST = float(os.getenv("RAG_MAX_DIST", "1.0"))
 COLLECTION = "biaani"
+
+log = logging.getLogger("biaani.rag")
 
 # Qwen3-Embedding rinde mejor si la PREGUNTA lleva instrucción (los documentos no)
 QUERY_PREFIX = (
@@ -139,7 +142,7 @@ def indexar(forzar: bool = False):
         if (not forzar and actual.metadata.get("huella") == firma
                 and actual.count() == len(fragmentos)):
             _collection = actual
-            print(f"RAG: índice al día ({actual.count()} fragmentos).")
+            log.info("Índice al día (%d fragmentos).", actual.count())
             return
         client.delete_collection(COLLECTION)
     except Exception:
@@ -163,7 +166,7 @@ def indexar(forzar: bool = False):
         metadatas=[{"archivo": f["archivo"], "titulo": f["titulo"]} for f in fragmentos],
     )
     _collection = col
-    print(f"RAG: reindexados {len(fragmentos)} fragmentos de {KNOWLEDGE_DIR.name}/.")
+    log.info("Reindexados %d fragmentos de %s/.", len(fragmentos), KNOWLEDGE_DIR.name)
 
 
 def buscar_con_distancia(pregunta: str, k: int = TOP_K) -> list[tuple[float, str, dict]]:
@@ -184,16 +187,22 @@ def buscar(pregunta: str, k: int = TOP_K, max_dist: float = MAX_DIST) -> dict:
     como {"archivo > titulo": {category, content}}.
     La llave incluye el archivo: dos .md pueden tener el mismo "### Precio".
     """
+    resultados = buscar_con_distancia(pregunta, k)
+    for dist, _, meta in resultados:
+        log.debug("dist=%.3f %s [%s] %s", dist, "OK" if dist <= max_dist else "--",
+                  meta["archivo"], meta["titulo"])
     return {
         f"{meta['archivo']} > {meta['titulo']}": {"category": meta["archivo"], "content": doc}
-        for dist, doc, meta in buscar_con_distancia(pregunta, k)
+        for dist, doc, meta in resultados
         if dist <= max_dist
     }
 
 
 if __name__ == "__main__":
     import sys
+    from app.logs import configurar_logs
 
+    configurar_logs()
     if "--reindex" in sys.argv:
         indexar(forzar=True)
     elif len(sys.argv) > 1:

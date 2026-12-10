@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 
 from app.database.connection import get_pool
@@ -9,6 +10,8 @@ from app.llm import generate_response
 # Mensajes (usuario + bot) que se le pasan al LLM como memoria de la conversación.
 # Ahora se calibra desde el panel de la página (ajustes "historial"); este es el valor del .env.
 MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "10"))
+
+log = logging.getLogger("biaani.memoria")
 
 
 async def process_incoming_message(
@@ -105,12 +108,13 @@ async def process_incoming_message(
                 LIMIT $2;
             """, conversation_id, max_historial)
 
-    print(f"[MEM] {platform}:{platform_user_id} → user_id={user_id} conversation_id={conversation_id} · "
-          f"{len(rows)} mensajes recuperados (límite {max_historial}) · resumen {len(summary or '')} chars")
+    log.info("%s:%s → user_id=%s conversation_id=%s · %d mensajes recuperados (límite %d) · resumen %d chars",
+             platform, platform_user_id, user_id, conversation_id, len(rows),
+             max_historial, len(summary or ""))
 
     # Piloto automático apagado desde el panel: el mensaje queda guardado y nadie contesta
     if not a["piloto_automatico"]:
-        print(f"[MEM] piloto automático APAGADO: no se contesta a {platform}:{platform_user_id}")
+        log.info("piloto automático APAGADO: no se contesta a %s:%s", platform, platform_user_id)
         return None
 
     # La consulta anterior devuelve los mensajes del más reciente al antiguo.
