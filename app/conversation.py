@@ -1,14 +1,13 @@
 import asyncio
 import logging
-import os
 
 from app.database.connection import get_pool
 from app import rag
-from app.llm import generate_response, OLLAMA_MODEL
+from app import settings
+from app.llm import generate_response
 
-
-# Mensajes (usuario + bot) que se le pasan al LLM como memoria de la conversación
-MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "10"))
+# MAX_HISTORY_MESSAGES (mensajes usuario + bot que se le pasan al LLM como
+# memoria) ahora vive en settings: se cambia en vivo desde la página de admin.
 
 log = logging.getLogger("biaani.memoria")
 
@@ -23,7 +22,17 @@ async def process_incoming_message(
     """
     Procesa un mensaje recibido desde WhatsApp o Telegram.
     Guarda tanto el mensaje del usuario como la respuesta del asistente.
+
+    Toma UNA foto de la configuración al empezar (cfg) y la usa hasta el final:
+    si en la página de admin cambian el modelo o el prompt a media respuesta,
+    esta respuesta no se corta. Si hay una autoprueba en curso, espera aquí.
     """
+    async with settings.turno() as cfg:
+        return await _procesar(cfg, platform, platform_user_id, display_name,
+                               text, platform_message_id)
+
+
+async def _procesar(cfg, platform, platform_user_id, display_name, text, platform_message_id):
 
     pool = get_pool()
 
@@ -103,11 +112,11 @@ async def process_incoming_message(
                 WHERE conversation_id = $1
                 ORDER BY created_at DESC, id DESC
                 LIMIT $2;
-            """, conversation_id, MAX_HISTORY_MESSAGES)
+            """, conversation_id, cfg.max_history_messages)
 
     log.info("%s:%s → user_id=%s conversation_id=%s · %d mensajes recuperados (límite %d) · resumen %d chars",
              platform, platform_user_id, user_id, conversation_id, len(rows),
-             MAX_HISTORY_MESSAGES, len(summary or ""))
+             cfg.max_history_messages, len(summary or ""))
 
     # La consulta anterior devuelve los mensajes del más reciente al antiguo.
     # Ollama necesita recibirlos en orden cronológico.
@@ -124,15 +133,17 @@ async def process_incoming_message(
     #    como "¿y cuánto cuesta?" encuentre el taller del que se venía hablando.
     anteriores = [m["content"] for m in messages[:-1] if m["role"] == "user"]
     consulta = "\n".join(anteriores[-1:] + [text])
-    company_context = await asyncio.to_thread(rag.buscar, consulta)
+    company_context = await asyncio.to_thread(
+        rag.buscar, consulta, cfg.rag_top_k, cfg.rag_max_dist)
 
     # 6. Generar respuesta sin bloquear el event loop
     respuesta = await asyncio.to_thread(
         generate_response,
         messages,
-        OLLAMA_MODEL,
+        None,
         company_context,
-        summary
+        summary,
+        cfg
     )
 
     # 7. Guardar respuesta del asistente

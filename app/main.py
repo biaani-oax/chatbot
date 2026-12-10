@@ -2,7 +2,8 @@
 import argparse
 
 from app.logs import configurar_logs
-from app.llm import generate_response, OLLAMA_MODEL
+from app.llm import generate_response
+from app import settings
 from app import rag
 
 
@@ -15,14 +16,14 @@ def main():
     parser.add_argument(
         "--model",
         type=str,
-        default=OLLAMA_MODEL,
-        help="Modelo de Ollama que utilizará el chatbot"
+        default=None,
+        help="Modelo de Ollama (default: OLLAMA_MODEL del .env). Este chat no lee la base."
     )
 
     args = parser.parse_args()
     configurar_logs()
 
-    model = args.model
+    model = args.model or settings.actual().ollama_model
     messages = []
 
     print("=" * 45)
