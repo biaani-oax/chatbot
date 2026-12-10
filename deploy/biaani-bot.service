@@ -11,10 +11,10 @@ Wants=network-online.target postgresql.service ollama.service
 [Service]
 Type=simple
 User=biaani
-WorkingDirectory=/home/biaani/server/whatsapp-chatbot
+WorkingDirectory=/home/biaani/projects/chatbot
 # El .env lo sigue leyendo la app con python-dotenv desde WorkingDirectory
 # Solo escucha en local: Tailscale Funnel es quien lo expone a internet
-ExecStart=/home/biaani/server/whatsapp-chatbot/.venv/bin/uvicorn app.api:app --host 127.0.0.1 --port 8000
+ExecStart=/home/biaani/projects/chatbot/.venv/bin/uvicorn app.api:app --host 127.0.0.1 --port 8000
 # Sin esto los print() salen con retraso en journalctl
 Environment=PYTHONUNBUFFERED=1
 Restart=on-failure

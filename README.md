@@ -222,7 +222,7 @@ Para quitarlo: `sudo tailscale funnel --https=443 off`.
 
 ### Servicio (systemd)
 
-Instalar (una vez; si tu usuario o ruta no son `biaani` y `/home/biaani/server/whatsapp-chatbot`, edita el archivo antes):
+Instalar (una vez; si tu usuario o ruta no son `biaani` y `/home/biaani/projects/chatbot`, edita el archivo antes):
 ```bash
 sudo cp deploy/biaani-bot.service /etc/systemd/system/
 sudo systemctl daemon-reload
