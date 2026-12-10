@@ -23,6 +23,7 @@ from app import rag
 from app.tailscale import revisar_funnel
 
 from app.conversation import process_incoming_message
+from app.web_chat import router as web_router
 # ==========================================
 # CONFIGURACIÓN
 # ==========================================
@@ -71,6 +72,10 @@ async def lifespan(app: FastAPI):
         # 2. Inicializar tablas y datos
         await initialize_database()
 
+        # 2b. Borrar conversaciones de la burbuja web sin actividad (WEB_RETENCION_DIAS)
+        from app.web_chat import limpiar_cada_dia
+        limpieza = asyncio.create_task(limpiar_cada_dia())
+
         # 3. Indexar los md del submódulo en Chroma (solo si cambiaron)
         await asyncio.to_thread(rag.indexar)
 
@@ -107,6 +112,9 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+# Canal "web": la burbuja de chat de la página (requiere WEB_CHAT_TOKEN en el .env)
+app.include_router(web_router)
 
 # --- Funciones auxiliares ---
 

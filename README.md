@@ -238,10 +238,23 @@ RAG_TOP_K=3              # fragmentos que se mandan al LLM
 RAG_MAX_DIST=1.0         # descarta fragmentos más lejanos (0 = idéntico); calibrar
 MAX_EDAD_MENSAJE=600     # segundos; mensajes más viejos no se contestan
 
+# Canal "web" (burbuja de chat de la página). Vacío = apagado. La MISMA llave va en
+# BOT_WEB_TOKEN de webpage/plataforma/.env (plataforma/instalar.sh la pone en los dos).
+WEB_CHAT_TOKEN=
+WEB_RETENCION_DIAS=30    # conversaciones de la burbuja sin mensajes en N días se borran (0 = nunca)
+LLM_API_KEY=             # solo si en el panel eliges proveedor "openai" (API compatible)
+AJUSTES_CADA=10          # segundos entre lecturas de los ajustes del panel
+
 # Solo para la instalación (opcional): cuenta admin de Postgres para crear usuario y base.
 # Mejor pásala con --admin-url y no la dejes guardada aquí.
 # DATABASE_ADMIN_URL=postgresql://postgres:clave_admin@localhost:5432/postgres
 ```
+
+### Ajustes desde la página y canal web
+
+- **Ajustes**: modelo, máquina (host de Ollama), temperatura, top-p, contexto, largo de respuesta, memoria, RAG, system prompt y *piloto automático* se cambian en la página (`/plataforma/admin/chatbot`). Se guardan como versiones en la tabla `bot_ajustes`; `app/ajustes.py` lee la más reciente cada `AJUSTES_CADA` s, **sin reiniciar**. Sin versiones (o si la base falla) se usan los valores del `.env` de siempre.
+- **Piloto automático apagado**: los mensajes se guardan pero el bot no contesta (preparación para el modo manual).
+- **Canal web**: `POST /web/mensaje` con el encabezado `X-Biaani-Token`. Sin la llave responde 404, aunque Funnel publique el puerto. Los visitantes se guardan como `users.platform = 'web'`; los que no escriben en `WEB_RETENCION_DIAS` (30) se borran solos al arrancar y cada 24 h. WhatsApp y Telegram no se tocan.
 
 ### Base de datos (PostgreSQL)
 
