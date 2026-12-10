@@ -45,20 +45,24 @@ ADD COLUMN IF NOT EXISTS platform_message_id VARCHAR(200);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_platform_message_id
 ON messages (platform_message_id)
 WHERE platform_message_id IS NOT NULL;
--- Configuración que se cambia en vivo desde la página de admin (app/settings.py).
--- Solo se guardan los valores personalizados; lo que no está aquí usa el default.
-CREATE TABLE IF NOT EXISTS bot_config (
-    clave VARCHAR(100) PRIMARY KEY,
-    valor JSONB NOT NULL,
-    updated_by VARCHAR(100),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+
+-- Ajustes del bot que se cambian en vivo (app/settings.py).
+-- Cada guardado es una versión nueva; el bot usa siempre la más reciente.
+-- La escriben la página (pestaña "Chatbot") y la API /admin del bot.
+-- La plataforma web solo puede leer e INSERTAR aquí (nunca cambiar ni borrar versiones).
+CREATE TABLE IF NOT EXISTS bot_ajustes (
+    id BIGSERIAL PRIMARY KEY,
+    datos JSONB NOT NULL,
+    autor TEXT NOT NULL,
+    creado TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Quién cambió qué y cuándo, y el resultado de cada autoprueba del modelo
-CREATE TABLE IF NOT EXISTS bot_config_historial (
+-- Resultado de cada autoprueba del modelo (al arrancar y al cambiar de modelo/máquina)
+CREATE TABLE IF NOT EXISTS bot_autopruebas (
     id BIGSERIAL PRIMARY KEY,
-    evento VARCHAR(30) NOT NULL,      -- cambio · autoprueba
+    modelo TEXT NOT NULL,
+    ok BOOLEAN NOT NULL,
+    motivo TEXT,
     detalle JSONB NOT NULL DEFAULT '{}',
-    autor VARCHAR(100),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    creado TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

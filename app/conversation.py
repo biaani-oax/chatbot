@@ -6,8 +6,8 @@ from app import rag
 from app import settings
 from app.llm import generate_response
 
-# MAX_HISTORY_MESSAGES (mensajes usuario + bot que se le pasan al LLM como
-# memoria) ahora vive en settings: se cambia en vivo desde la página de admin.
+# Memoria (cfg.historial), RAG, modelo y piloto automático vienen de los ajustes
+# en vivo (app/settings.py): se cambian desde la página o /admin.
 
 log = logging.getLogger("biaani.memoria")
 
@@ -112,11 +112,16 @@ async def _procesar(cfg, platform, platform_user_id, display_name, text, platfor
                 WHERE conversation_id = $1
                 ORDER BY created_at DESC, id DESC
                 LIMIT $2;
-            """, conversation_id, cfg.max_history_messages)
+            """, conversation_id, cfg.historial)
 
     log.info("%s:%s → user_id=%s conversation_id=%s · %d mensajes recuperados (límite %d) · resumen %d chars",
              platform, platform_user_id, user_id, conversation_id, len(rows),
-             cfg.max_history_messages, len(summary or ""))
+             cfg.historial, len(summary or ""))
+
+    # Piloto automático apagado desde el panel: el mensaje queda guardado y nadie contesta
+    if not cfg.piloto_automatico:
+        log.info("piloto automático APAGADO: no se contesta a %s:%s", platform, platform_user_id)
+        return None
 
     # La consulta anterior devuelve los mensajes del más reciente al antiguo.
     # Ollama necesita recibirlos en orden cronológico.

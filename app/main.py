@@ -23,7 +23,7 @@ def main():
     args = parser.parse_args()
     configurar_logs()
 
-    model = args.model or settings.actual().ollama_model
+    model = args.model or settings.actual().modelo
     messages = []
 
     print("=" * 45)

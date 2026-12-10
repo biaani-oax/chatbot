@@ -1,6 +1,10 @@
 """
-API de administración: la usa la página de admin del sitio web para ver y
-cambiar la configuración del bot EN VIVO (ver app/settings.py).
+API de administración del bot: ver y cambiar los ajustes EN VIVO (ver app/settings.py)
+y el estado de la autoprueba.
+
+La página (plataforma → pestaña "Chatbot") puede escribir directo en bot_ajustes;
+esta API hace lo mismo (inserta una versión) y además da lo que la tabla no tiene:
+estado de la autoprueba, modelos descargados y aplicación inmediata del cambio.
 
 Autenticación: header  Authorization: Bearer <ADMIN_TOKEN del .env>
 (opcional)          X-Admin-Usuario: nombre   → queda en el historial de cambios
@@ -12,12 +16,12 @@ llegue al navegador.
 
 Rutas (documentación interactiva en http://127.0.0.1:8000/docs):
     GET    /admin/config              valores efectivos, defaults y estado
-    PATCH  /admin/config              cambia uno o varios valores
-    DELETE /admin/config/{clave}      regresa una clave a su default
+    PATCH  /admin/config              cambia uno o varios valores (nueva versión en bot_ajustes)
+    DELETE /admin/config/{clave}      regresa una clave a su default (nueva versión)
     GET    /admin/estado              listo · probando · error  (+ última autoprueba)
     POST   /admin/autoprueba          vuelve a probar el modelo activo
-    GET    /admin/modelos             modelos descargados en Ollama
-    GET    /admin/historial           últimos cambios y autopruebas
+    GET    /admin/modelos             modelos descargados en la máquina activa
+    GET    /admin/historial           últimas versiones de ajustes y autopruebas
 """
 import asyncio
 import json
@@ -76,24 +80,29 @@ async def cambiar_config(cambios: settings.CambiosConfig, autor: str = Depends(a
     datos = cambios.model_dump(exclude_unset=True, exclude_none=True)
     if not datos:
         raise HTTPException(400, "No mandaste ningún cambio")
-    if "ollama_model" in datos:
-        await _revisar_modelo_existe(datos["ollama_model"])
-    try:
-        r = await settings.actualizar(datos, autor)
-    except settings.CambioEnCurso as e:
-        raise HTTPException(409, f"Hay una autoprueba en curso ({e}); intenta al terminar")
-    return r | {"config": settings.vista(), "estado": _estado()}
+    nuevos = settings.editables(settings.actual()) | datos
+    return await _nueva_version(nuevos, autor)
 
 
 @router.delete("/config/{clave}")
 async def restablecer(clave: str, autor: str = Depends(autorizar)):
     if clave not in settings.EDITABLES:
         raise HTTPException(404, f"Clave desconocida. Opciones: {', '.join(settings.EDITABLES)}")
-    try:
-        r = await settings.actualizar({}, autor, restablecer=[clave])
-    except settings.CambioEnCurso as e:
-        raise HTTPException(409, f"Hay una autoprueba en curso ({e}); intenta al terminar")
-    return r | {"config": settings.vista(), "estado": _estado()}
+    nuevos = settings.editables(settings.actual())
+    nuevos.pop(clave)
+    return await _nueva_version(nuevos, autor)
+
+
+async def _nueva_version(nuevos: dict, autor: str):
+    if settings.ocupado():
+        raise HTTPException(409, f"Hay una autoprueba en curso ({settings.estado['detalle']}); "
+                                 "intenta al terminar")
+    candidato = settings.de_version(nuevos, None)
+    if candidato.proveedor == "ollama" and settings.requiere_prueba(settings.actual(), candidato):
+        await _revisar_modelo_existe(candidato.modelo, candidato.host)
+    vid = await settings.guardar_version(nuevos, f"api:{autor}")
+    r = await settings.revisar_version(autor)
+    return r | {"version": vid, "config": settings.vista(), "estado": _estado()}
 
 
 @router.get("/estado")
@@ -102,18 +111,21 @@ async def ver_estado():
 
 
 @router.post("/autoprueba", status_code=202)
-async def autoprueba(autor: str = Depends(autorizar)):
+async def autoprueba():
     try:
-        return await settings.reprobar(autor)
+        return await settings.reprobar()
     except settings.CambioEnCurso as e:
         raise HTTPException(409, f"Ya hay una autoprueba en curso ({e})")
 
 
 @router.get("/modelos")
 async def modelos():
-    from app.llm import cliente
+    from app.llm import cliente_de
+    cfg = settings.actual()
+    if cfg.proveedor != "ollama":
+        return []
     try:
-        r = await asyncio.to_thread(cliente.list)
+        r = await asyncio.to_thread(cliente_de(cfg.host).list)
     except Exception as e:
         raise HTTPException(502, f"Ollama no responde: {e!r}")
     return [
@@ -122,7 +134,7 @@ async def modelos():
             "tamano_gb": round((m.get("size") or 0) / 1e9, 2),
             "parametros": (m.get("details") or {}).get("parameter_size"),
             "cuantizacion": (m.get("details") or {}).get("quantization_level"),
-            "activo": m.get("model") == settings.actual().ollama_model,
+            "activo": m.get("model") == cfg.modelo,
         }
         for m in r.get("models", [])
     ]
@@ -130,19 +142,27 @@ async def modelos():
 
 @router.get("/historial")
 async def historial(limite: int = 50):
+    limite = max(1, min(limite, 500))
     async with get_pool().acquire() as conn:
-        rows = await conn.fetch(
-            "SELECT id, evento, detalle, autor, created_at FROM bot_config_historial "
-            "ORDER BY id DESC LIMIT $1", max(1, min(limite, 500)))
-    return [dict(r) | {"detalle": json.loads(r["detalle"])} for r in rows]
+        versiones = await conn.fetch(
+            "SELECT id, datos, autor, creado FROM bot_ajustes ORDER BY id DESC LIMIT $1", limite)
+        pruebas = await conn.fetch(
+            "SELECT id, modelo, ok, motivo, detalle, creado FROM bot_autopruebas ORDER BY id DESC LIMIT $1",
+            limite)
+    def js(v):
+        return v if isinstance(v, dict) else json.loads(v)
+    return {
+        "versiones": [dict(r) | {"datos": js(r["datos"])} for r in versiones],
+        "autopruebas": [dict(r) | {"detalle": js(r["detalle"])} for r in pruebas],
+    }
 
 
-async def _revisar_modelo_existe(modelo: str):
+async def _revisar_modelo_existe(modelo: str, host: str):
     """Error rápido (sin poner mensajes en espera) si el modelo no está descargado."""
-    from app.llm import cliente
+    from app.llm import cliente_de
     try:
-        await asyncio.to_thread(cliente.show, modelo)
+        await asyncio.to_thread(cliente_de(host).show, modelo)
     except Exception as e:
         if getattr(e, "status_code", None) == 404:
-            raise HTTPException(422, f"{modelo} no está descargado en Ollama: ollama pull {modelo}")
-        raise HTTPException(502, f"Ollama no responde: {e!r}")
+            raise HTTPException(422, f"{modelo} no está descargado en esa máquina: ollama pull {modelo}")
+        raise HTTPException(502, f"Ollama no responde ({host or 'OLLAMA_HOST'}): {e!r}")
