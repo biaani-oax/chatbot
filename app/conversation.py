@@ -2,11 +2,12 @@ import asyncio
 import os
 
 from app.database.connection import get_pool
-from app import rag
-from app.llm import generate_response, OLLAMA_MODEL
+from app import ajustes, rag
+from app.llm import generate_response
 
 
-# Mensajes (usuario + bot) que se le pasan al LLM como memoria de la conversación
+# Mensajes (usuario + bot) que se le pasan al LLM como memoria de la conversación.
+# Ahora se calibra desde el panel de la página (ajustes "historial"); este es el valor del .env.
 MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "10"))
 
 
@@ -23,6 +24,8 @@ async def process_incoming_message(
     """
 
     pool = get_pool()
+    a = await ajustes.actuales()          # modelo, temperatura, prompt… (panel de la página)
+    max_historial = a["historial"]
 
     async with pool.acquire() as conn:
 
@@ -100,10 +103,15 @@ async def process_incoming_message(
                 WHERE conversation_id = $1
                 ORDER BY created_at DESC, id DESC
                 LIMIT $2;
-            """, conversation_id, MAX_HISTORY_MESSAGES)
+            """, conversation_id, max_historial)
 
     print(f"[MEM] {platform}:{platform_user_id} → user_id={user_id} conversation_id={conversation_id} · "
-          f"{len(rows)} mensajes recuperados (límite {MAX_HISTORY_MESSAGES}) · resumen {len(summary or '')} chars")
+          f"{len(rows)} mensajes recuperados (límite {max_historial}) · resumen {len(summary or '')} chars")
+
+    # Piloto automático apagado desde el panel: el mensaje queda guardado y nadie contesta
+    if not a["piloto_automatico"]:
+        print(f"[MEM] piloto automático APAGADO: no se contesta a {platform}:{platform_user_id}")
+        return None
 
     # La consulta anterior devuelve los mensajes del más reciente al antiguo.
     # Ollama necesita recibirlos en orden cronológico.
@@ -120,15 +128,16 @@ async def process_incoming_message(
     #    como "¿y cuánto cuesta?" encuentre el taller del que se venía hablando.
     anteriores = [m["content"] for m in messages[:-1] if m["role"] == "user"]
     consulta = "\n".join(anteriores[-1:] + [text])
-    company_context = await asyncio.to_thread(rag.buscar, consulta)
+    company_context = await asyncio.to_thread(rag.buscar, consulta, a["rag_top_k"], a["rag_max_dist"])
 
     # 6. Generar respuesta sin bloquear el event loop
     respuesta = await asyncio.to_thread(
         generate_response,
         messages,
-        OLLAMA_MODEL,
+        a["modelo"],
         company_context,
-        summary
+        summary,
+        a
     )
 
     # 7. Guardar respuesta del asistente

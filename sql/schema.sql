@@ -45,3 +45,12 @@ ADD COLUMN IF NOT EXISTS platform_message_id VARCHAR(200);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_platform_message_id
 ON messages (platform_message_id)
 WHERE platform_message_id IS NOT NULL;
+-- Ajustes del bot que se cambian desde el panel de la página (pestaña "Chatbot").
+-- Cada guardado es una versión nueva; el bot usa siempre la más reciente.
+-- La plataforma web solo puede leer e INSERTAR aquí (nunca cambiar ni borrar versiones).
+CREATE TABLE IF NOT EXISTS bot_ajustes (
+    id BIGSERIAL PRIMARY KEY,
+    datos JSONB NOT NULL,
+    autor TEXT NOT NULL,
+    creado TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

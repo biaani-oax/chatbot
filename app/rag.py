@@ -178,7 +178,7 @@ def buscar_con_distancia(pregunta: str, k: int = TOP_K) -> list[tuple[float, str
     return list(zip(r["distances"][0], r["documents"][0], r["metadatas"][0]))
 
 
-def buscar(pregunta: str, k: int = TOP_K) -> dict:
+def buscar(pregunta: str, k: int = TOP_K, max_dist: float = MAX_DIST) -> dict:
     """
     Devuelve los k fragmentos más parecidos (y más cercanos que MAX_DIST)
     como {"archivo > titulo": {category, content}}.
@@ -187,7 +187,7 @@ def buscar(pregunta: str, k: int = TOP_K) -> dict:
     return {
         f"{meta['archivo']} > {meta['titulo']}": {"category": meta["archivo"], "content": doc}
         for dist, doc, meta in buscar_con_distancia(pregunta, k)
-        if dist <= MAX_DIST
+        if dist <= max_dist
     }
 
 

@@ -18,6 +18,7 @@ from app.database.initialize import initialize_database
 from app import rag
 
 from app.conversation import process_incoming_message
+from app.web_chat import router as web_router
 # ==========================================
 # CONFIGURACIÓN
 # ==========================================
@@ -78,6 +79,9 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+# Canal "web": la burbuja de chat de la página (requiere WEB_CHAT_TOKEN en el .env)
+app.include_router(web_router)
 
 # --- Funciones auxiliares ---
 
