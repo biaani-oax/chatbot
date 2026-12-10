@@ -42,11 +42,12 @@ Resultados en `bench/resultados/<fecha>/`:
 
 ## Thinking (qwen3)
 
-`qwen3:4b` es "híbrido": puede razonar en un bloque `<think>` antes de contestar, lo que multiplica tokens y tiempo. Antes de la corrida, el benchmark le hace una pregunta trivial a cada modelo de tres formas y lo anota en el reporte:
+`qwen3:4b` es "híbrido": puede razonar en un bloque `<think>` antes de contestar, lo que multiplica tokens y tiempo. Antes de la corrida, el benchmark le hace una pregunta trivial a cada modelo de cuatro formas (en este orden) y lo anota en el reporte:
 
 | Modo | Qué se manda |
 |---|---|
 | `api` | `think=False` en la llamada a Ollama (lo que ya usa `app/llm.py`) |
+| `api+texto` | las dos juntas |
 | `texto` | `/no_think` al final del prompt del sistema, sin el parámetro |
 | `ninguno` | nada (para ver si el modelo piensa por default) |
 

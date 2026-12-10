@@ -129,10 +129,11 @@ def _fallos(datos, combo) -> list[str]:
 def _thinking(datos) -> list[str]:
     if not datos["thinking"]:
         return ["(No se verificó.)"]
-    out = ["| Modelo | think=False (API) | /no_think (texto) | Sin nada | Recomendado |", "|---|---|---|---|---|"]
+    out = ["| Modelo | think=False (API) | API + /no_think | /no_think (texto) | Sin nada | Recomendado |",
+           "|---|---|---|---|---|---|"]
     for mod, v in datos["thinking"].items():
         celdas = []
-        for modo in ("api", "texto", "ninguno"):
+        for modo in ("api", "api+texto", "texto", "ninguno"):
             r = v["modos"].get(modo, {})
             if "error" in r:
                 celdas.append("error")
