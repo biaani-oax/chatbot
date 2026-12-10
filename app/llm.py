@@ -75,14 +75,14 @@ def generate_response_detalle(messages: list, company_context: dict = None,
     from app import settings
     cfg = cfg or settings.actual()
 
-    prompt = cfg.system_prompt
-    if cfg.no_think_en_prompt:
-        # Interruptor de Qwen3; solo se agrega si la autoprueba vio que think=False no basta
-        prompt += "\n/no_think"
+    # Cómo se apaga el thinking: lo eligió la autoprueba (app/verificar_modelo.py)
+    from app.verificar_modelo import MODOS
+    think, sufijo = MODOS.get(cfg.modo_thinking, MODOS["api"])
 
     system_message = {
         "role": "system",
-        "content": prompt + "\n\n" + armar_contexto(company_context, conversation_summary),
+        # El interruptor /no_think de Qwen3 va al final, igual que en la prueba
+        "content": cfg.system_prompt + "\n\n" + armar_contexto(company_context, conversation_summary) + sufijo,
     }
 
     enviados = [system_message, *messages]
@@ -93,8 +93,8 @@ def generate_response_detalle(messages: list, company_context: dict = None,
         response = cliente.chat(
             model=cfg.ollama_model,
             messages=enviados,
-            think=False,
             keep_alive=cfg.keep_alive,
+            **({"think": think} if think is not None else {}),
             options={
                 "temperature": cfg.temperature,
                 "top_p": cfg.top_p,

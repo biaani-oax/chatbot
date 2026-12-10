@@ -59,9 +59,10 @@ class Config:
     rag_top_k: int
     rag_max_dist: float
     log_llm: int
-    # No se edita: lo decide la autoprueba. True si el modelo solo deja de
-    # "pensar" con el interruptor /no_think de Qwen3 en el prompt.
-    no_think_en_prompt: bool = False
+    # No se edita: lo decide la autoprueba con app/verificar_modelo.py.
+    # api = think=False · api+texto = además /no_think en el prompt (Qwen3) ·
+    # texto = solo /no_think · ninguno = no manda nada (modelos que no piensan)
+    modo_thinking: str = "api"
 
 
 class CambiosConfig(BaseModel):
@@ -206,8 +207,8 @@ async def _historial(conn, evento: str, detalle: dict, autor: str | None):
     )
 
 
-def _combinar(overrides: dict, no_think_en_prompt: bool = False) -> Config:
-    return replace(defaults(), **overrides, no_think_en_prompt=no_think_en_prompt)
+def _combinar(overrides: dict) -> Config:
+    return replace(defaults(), **overrides)
 
 
 def vista(cfg: Config | None = None) -> dict:
@@ -221,8 +222,8 @@ def vista(cfg: Config | None = None) -> dict:
             "personalizado": k in _overrides,
         }
         for k in EDITABLES
-    } | {"no_think_en_prompt": {"valor": cfg.no_think_en_prompt, "default": False,
-                                "personalizado": False}}
+    } | {"modo_thinking": {"valor": cfg.modo_thinking, "default": "api",
+                           "personalizado": False}}
 
 
 # ==========================================
@@ -272,7 +273,7 @@ async def _cerrar_autoprueba(cfg: Config, resultado: dict, motivo: str, autor: s
         await _historial(conn, "autoprueba", resultado | {"motivo": motivo}, autor)
 
     if resultado["ok"]:
-        _actual = replace(cfg, no_think_en_prompt=resultado["no_think_en_prompt"])
+        _actual = replace(cfg, modo_thinking=resultado["modo_thinking"])
         _poner_estado("listo", f"{cfg.ollama_model} probado ({motivo})")
         log.info("Autoprueba OK: %s en %.0f s.", cfg.ollama_model, resultado["segundos"])
     else:
@@ -302,7 +303,7 @@ async def actualizar(cambios: dict, autor: str | None = None, restablecer: list[
     if not cambia_modelo:
         await _guardar(nuevos, cambios, restablecer, autor)
         global _actual
-        _actual = replace(candidato, no_think_en_prompt=actual().no_think_en_prompt)
+        _actual = replace(candidato, modo_thinking=actual().modo_thinking)
         log.info("Configuración cambiada por %s: %s", autor or "?", _resumen(cambios, restablecer))
         return {"aplicado": True, "autoprueba": None}
 
@@ -413,16 +414,15 @@ def autoprueba(cfg: Config) -> dict:
     """
     1. El modelo existe en Ollama (si no: 'ollama pull ...').
     2. Carga en VRAM (mide cuánto tarda).
-    3. Con think=False, una pregunta que invita a razonar NO debe traer
-       thinking ni <think>. Si lo trae, se reintenta con /no_think en el
-       prompt (interruptor de Qwen3); si así sí funciona, se usa siempre.
+    3. verificar_modelo.verificar(): pregunta trivial en cada modo
+       (api → api+texto → texto → ninguno); se usa el primero sin thinking.
     4. Dos preguntas reales de Biaani con el prompt y el RAG de verdad:
        respuesta no vacía, sin <think>, y tiempos/tokens por segundo.
     """
     from app.llm import cliente, generate_response_detalle
     t_inicio = time.perf_counter()
     r = {"ok": False, "modelo": cfg.ollama_model, "fecha": time.strftime("%Y-%m-%d %H:%M:%S"),
-         "capacidades": None, "no_think_en_prompt": False, "pruebas": [], "error": "", "segundos": 0}
+         "capacidades": None, "modo_thinking": None, "pruebas": [], "error": "", "segundos": 0}
 
     def prueba(nombre, ok, segundos, resp=None, nota=""):
         p = {"nombre": nombre, "ok": ok, "segundos": round(segundos, 2), "nota": nota}
@@ -460,35 +460,30 @@ def autoprueba(cfg: Config) -> dict:
     prueba("carga", True, time.perf_counter() - t0, resp,
            f"carga en VRAM {(resp.get('load_duration') or 0) / 1e9:.1f} s")
 
-    # 3. Thinking apagado
-    pregunta = [{"role": "user", "content":
-                 "Una tienda vende 3 kits a 17 pesos y 4 kits a 23 pesos. ¿Cuánto cobra en total? "
-                 "Responde solo con el número."}]
-    for no_think in (False, True):
-        msgs = pregunta if not no_think else [{"role": "system", "content": "/no_think"}, *pregunta]
-        t0 = time.perf_counter()
-        try:
-            resp = cliente.chat(model=cfg.ollama_model, think=False, keep_alive=cfg.keep_alive,
-                                messages=msgs, options=opciones)
-        except Exception as e:
-            return fallar(f"Falló la prueba de thinking: {e!r}")
-        contenido = quitar_thinking(resp["message"].get("content") or "")
-        piensa = tiene_thinking(resp)
-        nota = ("pensó pese a think=false" if piensa else "sin thinking") + \
-               (" (con /no_think en el prompt)" if no_think else "") + \
-               ("" if "143" in contenido else f"; respuesta inesperada: {contenido[:60]!r}")
-        prueba("thinking apagado" + (" +/no_think" if no_think else ""),
-               not piensa and bool(contenido), time.perf_counter() - t0, resp, nota)
-        if not piensa and contenido:
-            r["no_think_en_prompt"] = no_think
-            break
-    else:
-        return fallar(f"{cfg.ollama_model} sigue pensando aun con think=false y /no_think. "
+    # 3. Thinking apagado: misma prueba que el benchmark (app/verificar_modelo.py).
+    #    Prueba api → api+texto → texto → ninguno y se queda con el primero que no piense.
+    from app import verificar_modelo
+    try:
+        v = verificar_modelo.verificar(cfg.ollama_model, cliente=cliente)
+    except Exception as e:
+        return fallar(f"Falló la prueba de thinking: {e!r}")
+    for modo, res in v["modos"].items():
+        nota = res.get("error") or ("sin thinking" if res["ok"] else "PIENSA: " + "; ".join(res["motivos"]))
+        if res.get("respuesta") and not res.get("correcta"):
+            nota += f"; respuesta inesperada: {res['respuesta'][:60]!r}"
+        p = {"nombre": f"thinking · {modo}", "ok": bool(res.get("ok")), "segundos": res.get("segundos", 0),
+             "nota": nota, "tokens_salida": res.get("tokens")}
+        r["pruebas"].append(p)
+        log.info("autoprueba · %-22s %s %.1f s %s", p["nombre"], "OK " if p["ok"] else "MAL", p["segundos"], nota)
+    if not v["recomendado"]:
+        return fallar(f"{cfg.ollama_model} piensa en todos los modos (think=false, /no_think). "
                       "Probablemente es una variante 'thinking' (que no se puede apagar): "
                       "usa una variante instruct.")
+    r["modo_thinking"] = v["recomendado"]
+    log.info("autoprueba · modo de thinking elegido: %s", v["recomendado"])
 
     # 4. Preguntas reales (prompt + RAG + historial vacío)
-    cfg_prueba = replace(cfg, no_think_en_prompt=r["no_think_en_prompt"], log_llm=0)
+    cfg_prueba = replace(cfg, modo_thinking=r["modo_thinking"], log_llm=0)
     for texto in ("Hola, ¿qué talleres tienen?", "¿Cuánto cuesta y qué horarios hay?"):
         t0 = time.perf_counter()
         try:
