@@ -23,12 +23,13 @@ Ver `bench/README.md` (uso, calificaciones y pendientes).
 - **`bench/prompts/ejemplos.txt`** (nuevo): prompt con ejemplos de estilo.
 
 ### Pendientes de `tailscale-systemd` (ya en `main`)
+## 📍 Dónde estoy: rama `logs-funnel`
 
 | | |
 |---|---|
-| **Objetivo** | Quitar ngrok: exponer el webhook con **Tailscale Funnel** y correr el bot como **servicio systemd** (arranca solo, se reinicia si falla). |
-| **Estado** | Archivo de servicio listo y rama al día con `main` (incluye el script de la base). Falta instalar en el servidor y cambiar la URL del webhook en Meta. |
-| **Termina cuando** | WhatsApp y Telegram contestan con el servicio activo, después de un `sudo reboot` sin tocar nada → PR → merge. |
+| **Objetivo** | Que el bot **avise** si Tailscale Funnel no está publicando su puerto (antes WhatsApp quedaba mudo sin ningún log) y tener logs completos para depurar desde `journalctl`. |
+| **Estado** | Código listo, en revisión (PR). |
+| **Termina cuando** | Al reiniciar el servicio, `journalctl -u biaani-bot` muestra la URL del webhook (o el aviso de Funnel), y cada mensaje de WhatsApp/Telegram deja su línea de entrada y salida → merge. |
 
 - [ ] Activar Funnel en la consola de Tailscale (ver **Exponer el webhook**)
 - [ ] `tailscale funnel --bg 8000` y abrir `https://<tu-maquina>.<tailnet>.ts.net/` en el navegador del celular (fuera de la tailnet)
@@ -37,10 +38,19 @@ Ver `bench/README.md` (uso, calificaciones y pendientes).
 - [ ] Mensaje de prueba por WhatsApp y Telegram
 - [ ] `sudo reboot` y confirmar que todo vuelve solo
 - [ ] Apagar/borrar ngrok
+### Pendientes de esta rama
+- [ ] Probar `./deploy/instalar.sh` en el servidor (con el servicio ya instalado, solo debe actualizar y reiniciar)
+- [ ] `git pull` en el servidor, `sudo systemctl restart biaani-bot` y revisar `journalctl -u biaani-bot -n 50`
+- [ ] Con Funnel apagado debe salir `WARNING ... Tailscale Funnel NO está configurado`; con `sudo tailscale funnel --bg 8000` debe salir `Tailscale Funnel OK → ... /webhook`
+- [ ] Mensaje de prueba por WhatsApp y Telegram: se ven `←` (entrada) y `→` (salida)
 
 ### Qué cambia
-- **`deploy/biaani-bot.service`** (nuevo): unidad de systemd. Uvicorn escucha solo en `127.0.0.1:8000`, sin `--reload`.
-- **README**: Tailscale Funnel en lugar de ngrok, y cómo manejar el servicio.
+- **`deploy/instalar.sh`** (nuevo): instalación completa en un comando (venv, base, Funnel, servicio systemd, primer arranque). El README conserva los pasos manuales.
+- **`app/logs.py`** (nuevo): logging con `LOG_LEVEL`. Sin hora duplicada en journalctl. Silencia `httpx` (imprimía el token de Telegram en cada sondeo).
+- **`app/tailscale.py`** (nuevo): al arrancar lee `tailscale funnel status --json` y avisa si Funnel no está, si solo es `serve` (privado a la tailnet) o si apunta a otro puerto. Si está bien, escribe la URL pública del webhook.
+- **`app/api.py`**: aviso si faltan variables de Meta; log de verificación del webhook (y por qué falló), de cada mensaje entrante/saliente y de los errores de Meta con su código; traceback completo en errores.
+- **`app/telegram_bot.py`**: log de entrada/salida con tiempo de respuesta y manejador de errores de Telegram.
+- `print()` → `logging` en `conversation.py`, `llm.py`, `rag.py` e `initialize.py` (`LOG_LLM` sigue igual).
 
 ---
 
@@ -55,6 +65,10 @@ Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de est
 | `tailscale-systemd` | Funnel en lugar de ngrok + servicio systemd | En revisión (PR) |
 | `benchmark` | `python -m bench.run`: matriz de modelos, prompts, parámetros, conocimiento y embeddings con reporte calificado | En pruebas (PR) |
 | `memoria` | Memoria larga: llenar `conversations.summary` (hoy siempre vacío) y guardar datos del usuario (nombre, intereses) en una tabla `perfil`, para que los recuerde aunque pasen más de 20 mensajes o días | **Prioridad media** (la memoria corta ya funciona con el historial de 20) |
+| `tailscale-systemd` | Funnel en lugar de ngrok + servicio systemd | ✅ En `main` (PR #3) |
+| `logs-funnel` | Logs con `LOG_LEVEL`, aviso al arrancar si Tailscale Funnel no publica el puerto, e instalador `deploy/instalar.sh` | En revisión (PR) |
+| `benchmark` | `scripts/benchmark.py`: las 10 preguntas de prueba en un archivo, correrlas contra varios LLMs y prompts, y guardar respuestas + tiempos para comparar | Por iniciar (después del merge de `minirag`) |
+| `resumen` | Llenar `conversations.summary` (hoy siempre está vacío): resumir cuando la charla pase de 10 mensajes | Idea |
 | `catalogo` | Postgres como fuente de datos que cambian: precios, promociones, talleres especiales, fechas. Ver **Plan: catálogo y datos de alumnos** | **Prioridad alta** (después de `benchmark`) |
 | `alumnos` | Datos de cada alumno (membresía, pagos, contacto, evaluaciones, guías) y qué puede consultar el bot de ellos | Después de `catalogo` |
 | `pedidos` | Registro y seguimiento de pedidos del Maker Space en Postgres (cliente, producto, estatus, anticipo, fecha de entrega). El bot puede contestar "¿cómo va mi pedido?" solo al dueño de ese pedido | Después de `catalogo` |
@@ -159,6 +173,24 @@ Si ya lo tenías clonado sin el submódulo: `git submodule update --init`
 
 ## ⚙️ Instalación (Linux, servidor)
 
+### Opción rápida: `deploy/instalar.sh`
+
+Hace todo de una vez: submódulo, `.venv` + dependencias, modelos de Ollama, base de datos, Tailscale Funnel en el puerto 8000, instala el servicio `biaani-bot` con **tu usuario y la ruta donde clonaste**, lo habilita, lo arranca y te muestra el log de arranque. Se puede repetir cuando quieras (después de un `git pull`, por ejemplo): solo crea lo que falta.
+
+```bash
+git clone --recurse-submodules https://github.com/biaani-oax/chatbot.git
+cd chatbot
+nano .env        # primero el .env (ver "Archivo .env")
+./deploy/instalar.sh --admin-url postgresql://postgres:CLAVE_ADMIN@localhost:5432/postgres
+# Las siguientes veces basta con:  ./deploy/instalar.sh
+```
+
+Córrelo con tu usuario normal (no con `sudo`); pide la clave de sudo solo para Funnel y systemd. Opciones: `--puerto N`, `--sin-funnel`, `--sin-modelos`, `--help`.
+
+> **¿Por qué Funnel va en el instalador y no en el servicio?** `tailscale funnel --bg` guarda la configuración dentro de `tailscaled`, que ya es su propio servicio y la restaura en cada reinicio; basta con correrlo una vez. Ponerlo en `ExecStartPre` del servicio obligaría a correr esa parte como root cada vez que arranca el bot, y si Tailscale tarda en conectar tras un reinicio, el bot (y Telegram con él) no arrancaría. En su lugar, el bot **revisa** Funnel al arrancar y deja un `WARNING` en el log si no está.
+
+### Paso a paso (lo mismo que hace el script)
+
 ```bash
 git clone --recurse-submodules https://github.com/biaani-oax/chatbot.git
 cd chatbot
@@ -169,6 +201,7 @@ ollama pull qwen2.5:3b-instruct
 ollama pull qwen3-embedding:0.6b
 # primera vez: crear el .env (ver abajo) y la base biaani_chatbot
 python -m app.database.setup --admin-url postgresql://postgres:CLAVE_ADMIN@localhost:5432/postgres
+sudo tailscale funnel --bg 8000      # ver "Exponer el webhook"
 # Para dejarlo corriendo: ver "Servicio (systemd)"
 ```
 
@@ -197,7 +230,10 @@ OLLAMA_KEEP_ALIVE=30m    # tiempo que el modelo se queda en VRAM sin mensajes
 EMBED_MODEL=qwen3-embedding:0.6b
 EMBED_NUM_GPU=           # vacío = GPU (default); 0 = forzar CPU
 MAX_HISTORY_MESSAGES=10  # mensajes previos (usuario + bot) que se mandan al LLM
+LOG_LEVEL=INFO           # DEBUG (todo, incluye el JSON de cada webhook) · INFO · WARNING · ERROR
 LOG_LLM=1                # 0 nada · 1 resumen · 2 todo lo que recibe el LLM (journalctl)
+APP_PORT=8000            # puerto de uvicorn; se usa para revisar Funnel (si uvicorn trae --port, gana ese)
+CHECK_FUNNEL=1           # 0 = no revisar Tailscale Funnel al arrancar (Windows, ngrok)
 RAG_TOP_K=3              # fragmentos que se mandan al LLM
 RAG_MAX_DIST=1.0         # descarta fragmentos más lejanos (0 = idéntico); calibrar
 MAX_EDAD_MENSAJE=600     # segundos; mensajes más viejos no se contestan
@@ -265,7 +301,7 @@ Para quitarlo: `sudo tailscale funnel --https=443 off`.
 
 ### Servicio (systemd)
 
-Instalar (una vez; si tu usuario o ruta no son `biaani` y `/home/biaani/projects/chatbot`, edita el archivo antes):
+Instalar a mano (una vez; `deploy/instalar.sh` ya lo hace y ajusta usuario y ruta solo. Si tu usuario o ruta no son `biaani` y `/home/biaani/projects/chatbot`, edita el archivo antes):
 ```bash
 sudo cp deploy/biaani-bot.service /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -277,11 +313,26 @@ Uso diario:
 systemctl status biaani-bot          # ¿está corriendo?
 journalctl -u biaani-bot -f          # ver la consola en vivo (Ctrl+C para salir)
 journalctl -u biaani-bot --since "1 hour ago"
+journalctl -u biaani-bot -p warning  # solo avisos y errores
+journalctl -u biaani-bot -b | grep -i funnel   # ¿qué dijo del Funnel al arrancar?
 sudo systemctl restart biaani-bot    # después de git pull o de cambiar el .env
 sudo systemctl stop biaani-bot       # para depurar a mano con uvicorn --reload
 ```
 
 Depurar a mano (en VS Code): primero `sudo systemctl stop biaani-bot` (solo puede haber **un** proceso: Telegram no acepta dos con el mismo token), luego `uvicorn app.api:app --reload --host 127.0.0.1 --port 8000`, y al terminar `sudo systemctl start biaani-bot`.
+
+**Qué buscar en el log** (cada línea dice de dónde viene: `biaani.whatsapp`, `biaani.telegram`, `biaani.funnel`, `biaani.llm`, `biaani.rag`, `biaani.memoria`):
+
+| Línea | Qué significa |
+|---|---|
+| `Tailscale Funnel OK → puerto 8000. Webhook de WhatsApp: https://…/webhook` | Todo bien; esa es la URL que va en Meta |
+| `Tailscale Funnel NO está configurado` | WhatsApp no recibirá nada. `sudo tailscale funnel --bg 8000` |
+| `… solo dentro de la tailnet (serve, no funnel)` | Se usó `tailscale serve` en vez de `funnel`. Mismo comando de arriba |
+| `Verificación del webhook rechazada: hub.verify_token no coincide` | El token en Meta ≠ `META_VERIFY_TOKEN` del `.env` |
+| `← 52155… (Nombre): texto` / `→ enviado a …` | Mensaje entrante / respuesta enviada |
+| `Meta rechazó el envío … HTTP 401` | `META_ACCESS_TOKEN` vencido |
+| `Meta no pudo entregar el mensaje … 131030` | El número no está en la lista de destinatarios de prueba de Meta |
+| Nunca aparece `Webhook:` al escribir por WhatsApp | Meta no llega al servidor: revisar Funnel y la URL del webhook en Meta |
 
 Probar sin WhatsApp ni Postgres: `python -m app.main` (chat en consola con el RAG).
 
