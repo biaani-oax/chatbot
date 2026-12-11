@@ -8,7 +8,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 async def initialize_database():
-    """Crea las tablas e índices que falten (idempotente)."""
+    """
+    Corre sql/schema.sql en cada arranque. 📦 Es seguro repetirlo: todo usa
+    CREATE ... IF NOT EXISTS / ADD COLUMN IF NOT EXISTS ("idempotente").
+    ⭐ Para agregar una columna o tabla nueva, se agrega al final de schema.sql
+       con IF NOT EXISTS y listo: se aplica sola al reiniciar.
+    """
     pool = get_pool()
     schema_sql = (PROJECT_ROOT / "sql" / "schema.sql").read_text(encoding="utf-8")
 

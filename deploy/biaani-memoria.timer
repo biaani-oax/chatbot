@@ -1,0 +1,15 @@
+# Cada noche a las 3:00 corre biaani-memoria.service.
+#   systemctl list-timers biaani-memoria        ¿cuándo toca la próxima?
+#   sudo systemctl start biaani-memoria         correrlo ya, a mano
+#   journalctl -u biaani-memoria                qué hizo
+[Unit]
+Description=Resúmenes de conversación del chatbot Biaani, cada noche
+
+[Timer]
+# 🔧 Cambia la hora aquí (formato systemd: *-*-* HH:MM:SS)
+OnCalendar=*-*-* 03:00:00
+# Si el servidor estaba apagado a esa hora, lo corre al prender
+Persistent=true
+
+[Install]
+WantedBy=timers.target

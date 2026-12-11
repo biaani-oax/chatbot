@@ -66,3 +66,8 @@ CREATE TABLE IF NOT EXISTS bot_autopruebas (
     detalle JSONB NOT NULL DEFAULT '{}',
     creado TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Memoria larga (app/memoria.py): hasta qué mensaje (messages.id) llega el
+-- resumen guardado en conversations.summary. 0 = todavía no hay resumen.
+ALTER TABLE conversations
+ADD COLUMN IF NOT EXISTS resumen_hasta BIGINT NOT NULL DEFAULT 0;

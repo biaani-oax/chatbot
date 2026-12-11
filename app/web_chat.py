@@ -1,4 +1,7 @@
-"""Canal "web": la burbuja de chat de la página de Biaani.
+"""
+╭──────────────────────────────────────────────────────────────────────╮
+│  web_chat.py · Canal "web": la burbuja de chat de la página           │
+╰──────────────────────────────────────────────────────────────────────╯
 
 La página (biaani-oax/webpage → plataforma) llama a POST /web/mensaje desde el mismo
 servidor, con la llave compartida WEB_CHAT_TOKEN. Este puerto está publicado por

@@ -1,0 +1,13 @@
+# Repaso nocturno de la memoria: actualiza el resumen de cada conversación
+# que tuvo mensajes nuevos (python -m app.memoria). Lo dispara biaani-memoria.timer.
+# Lo instala deploy/instalar.sh. A mano: ver README, sección "Memoria larga".
+[Unit]
+Description=Chatbot Biaani: resúmenes de conversación (nocturno)
+After=network-online.target postgresql.service ollama.service
+
+[Service]
+Type=oneshot
+User=biaani
+WorkingDirectory=/home/biaani/projects/chatbot
+ExecStart=/home/biaani/projects/chatbot/.venv/bin/python -m app.memoria
+Environment=PYTHONUNBUFFERED=1

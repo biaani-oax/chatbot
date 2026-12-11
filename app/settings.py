@@ -1,4 +1,10 @@
 """
+╭──────────────────────────────────────────────────────────────────────╮
+│  settings.py · Ajustes en vivo (modelo, temperatura, prompt...)  ⭐   │
+╰──────────────────────────────────────────────────────────────────────╯
+El archivo más largo y el más delicado: si solo quieres cambiar un valor,
+hazlo desde la página o /admin, no aquí.
+
 Ajustes del bot que se cambian EN VIVO, sin reiniciar el servicio.
 
 Una sola fuente: la tabla `bot_ajustes` (versiones). La escriben
