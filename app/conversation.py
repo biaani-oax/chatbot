@@ -4,6 +4,7 @@ import logging
 from app.database.connection import get_pool
 from app import rag
 from app import settings
+from app import continuar
 from app.llm import generate_response
 
 # Memoria (cfg.historial), RAG, modelo y piloto automático vienen de los ajustes
@@ -17,11 +18,15 @@ async def process_incoming_message(
     platform_user_id: str,
     display_name: str,
     text: str,
-    platform_message_id: str = None
+    platform_message_id: str = None,
+    extra: dict = None,
 ):
     """
-    Procesa un mensaje recibido desde WhatsApp o Telegram.
+    Procesa un mensaje recibido desde WhatsApp, Telegram o la burbuja web.
     Guarda tanto el mensaje del usuario como la respuesta del asistente.
+
+    `extra` (opcional, lo usa la web): aquí se dejan datos para la página, por ahora
+    extra["continuar"] = botones de WhatsApp/Telegram cuando la persona quiere pedir algo.
 
     Toma UNA foto de la configuración al empezar (cfg) y la usa hasta el final:
     si en la página de admin cambian el modelo o el prompt a media respuesta,
@@ -29,10 +34,10 @@ async def process_incoming_message(
     """
     async with settings.turno() as cfg:
         return await _procesar(cfg, platform, platform_user_id, display_name,
-                               text, platform_message_id)
+                               text, platform_message_id, extra)
 
 
-async def _procesar(cfg, platform, platform_user_id, display_name, text, platform_message_id):
+async def _procesar(cfg, platform, platform_user_id, display_name, text, platform_message_id, extra=None):
 
     pool = get_pool()
 
@@ -74,6 +79,13 @@ async def _procesar(cfg, platform, platform_user_id, display_name, text, platfor
 
             conversation_id = conversation["id"]
             summary = conversation["summary"]
+
+            # 2b. ¿Viene de la burbuja web con una referencia (WEB-XXXXXX)? Se copia la
+            #     conversación web aquí, antes del mensaje nuevo (ver app/continuar.py).
+            if platform != "web":
+                codigo = continuar.buscar_referencia(text)
+                if codigo:
+                    await continuar.vincular(conn, codigo, user_id, conversation_id)
 
             # 3. Guardar el mensaje recibido
             if platform_message_id:
@@ -122,6 +134,25 @@ async def _procesar(cfg, platform, platform_user_id, display_name, text, platfor
     if not cfg.piloto_automatico:
         log.info("piloto automático APAGADO: no se contesta a %s:%s", platform, platform_user_id)
         return None
+
+    # Web + intención de pedido: no se pasa por el modelo. Mensaje fijo y botones para
+    # seguir por WhatsApp/Telegram con una referencia (app/continuar.py). Los pedidos se
+    # registran en Google Sheets desde la plataforma, no aquí.
+    if platform == "web" and continuar.es_pedido(text):
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                datos = continuar.enlaces(await continuar.referencia_para(conn, user_id))
+                respuesta = continuar.mensaje(datos)
+                await conn.execute("""
+                    INSERT INTO messages (conversation_id, role, content, metadata)
+                    VALUES ($1, 'assistant', $2, $3::jsonb);
+                """, conversation_id, respuesta, continuar.metadata_enlaces(datos))
+                await conn.execute("UPDATE conversations SET updated_at = NOW() WHERE id = $1;",
+                                   conversation_id)
+        log.info("web:%s quiere pedir → referencia %s", platform_user_id[:10], datos["ref"])
+        if extra is not None:
+            extra["continuar"] = datos
+        return respuesta
 
     # La consulta anterior devuelve los mensajes del más reciente al antiguo.
     # Ollama necesita recibirlos en orden cronológico.
