@@ -1,5 +1,6 @@
 
 import argparse
+import os
 
 from app.logs import configurar_logs
 from app.llm import generate_response
@@ -20,7 +21,14 @@ def main():
         help="Modelo de Ollama (default: OLLAMA_MODEL del .env). Este chat no lee la base."
     )
 
+    parser.add_argument(
+        "--debug", type=int, choices=range(4), default=None,
+        help="Nivel de depuración 0-3, igual que python -m app (2 = ver el prompt completo)"
+    )
+
     args = parser.parse_args()
+    if args.debug is not None:
+        os.environ["BIAANI_DEBUG"] = str(args.debug)
     configurar_logs()
 
     model = args.model or settings.actual().modelo

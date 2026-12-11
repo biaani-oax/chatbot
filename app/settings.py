@@ -25,11 +25,13 @@ import logging
 import os
 import re
 import time
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Literal, Optional
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.logs import nivel_llm
 
 load_dotenv()
 
@@ -43,7 +45,6 @@ ESPERA_MAX = float(os.getenv("AUTOPRUEBA_ESPERA_MAX", "600"))
 AUTOPRUEBA_AL_ARRANCAR = os.getenv("AUTOPRUEBA_AL_ARRANCAR", "1") != "0"
 # No los edita la página: solo .env
 REPEAT_PENALTY = float(os.getenv("LLM_REPEAT_PENALTY", "1.1"))
-LOG_LLM = int(os.getenv("LOG_LLM", "1"))
 
 
 # ==========================================
@@ -67,7 +68,7 @@ class Config:
     system_prompt: str
     # Lo demás no se edita en la página
     repeat_penalty: float = REPEAT_PENALTY
-    log_llm: int = LOG_LLM
+    log_llm: int = field(default_factory=nivel_llm)   # --debug / LOG_LLM
     # Lo decide la autoprueba con app/verificar_modelo.py:
     # api = think=False · api+texto = además /no_think (Qwen3) · texto · ninguno
     modo_thinking: str = "api"

@@ -99,8 +99,8 @@ def verificar(modelo: str, modos=("api", "api+texto", "texto", "ninguno"), clien
 if __name__ == "__main__":
     modelos = sys.argv[1:]
     if not modelos:
-        from app.llm import OLLAMA_MODEL
-        modelos = [OLLAMA_MODEL]
+        from app.settings import defaults
+        modelos = [defaults().modelo]
     for m in modelos:
         v = verificar(m)
         print(f"\n{m}")
