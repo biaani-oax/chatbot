@@ -1,21 +1,50 @@
+"""
+╭──────────────────────────────────────────────────────────────────────╮
+│  llm.py · La única puerta hacia el modelo de lenguaje                 │
+╰──────────────────────────────────────────────────────────────────────╯
+
+Todo lo que le "pregunta algo" al modelo pasa por aquí:
+
+    generate_response()  →  contestar al cliente (prompt + RAG + resumen + historial)
+    completar()          →  una tarea suelta, p. ej. resumir una conversación (app/memoria.py)
+
+Las dos terminan en _chat(), que habla con Ollama o con una API tipo OpenAI.
+
+Leyenda de comentarios (igual en todo el proyecto):
+    ⭐  lo interesante: aquí se decide cómo se comporta el bot
+    🔧  perilla para probar: cambia el valor y compara
+    📦  estándar: se escribe igual en cualquier proyecto; no hace falta moverle
+"""
 import logging
 import os
 import time
 from dataclasses import replace
 
+import httpx
 import ollama
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# Modelo, temperatura, prompt, etc. ya no se leen aquí: viven en app/settings.py
-# (se cambian en vivo desde la página o /admin). Esto queda por compatibilidad.
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")
-OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")  # lo usan los embeddings (rag.py)
+from app import settings
+from app.logs import corto
+from app.verificar_modelo import MODOS
 
 log = logging.getLogger("biaani.llm")
 
-# Un cliente por máquina: el panel de la página puede cambiar de host (otra estación con GPU).
+
+# ──────────────────────────────────────────────────────────────────────
+# 1. CONEXIÓN
+# ──────────────────────────────────────────────────────────────────────
+
+# Lo usan los embeddings (rag.py): cuánto tiempo queda el modelo en la VRAM.
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
+
+# Proveedor "openai" = cualquier API compatible (OpenAI, Groq, OpenRouter, LM Studio, vLLM).
+# La llave solo vive en el .env, nunca en la base ni en el panel.
+LLM_API_KEY = os.getenv("LLM_API_KEY", "")
+
+# Un cliente por máquina: el panel puede cambiar de host (otra estación con GPU).
 # Sin host en los ajustes se usa OLLAMA_HOST del .env (default http://localhost:11434).
 _clientes: dict[str, ollama.Client] = {}
 
@@ -29,15 +58,17 @@ def cliente_de(host: str | None) -> ollama.Client:
 
 cliente = cliente_de(None)   # el de OLLAMA_HOST (embeddings, benchmark)
 
-# Para proveedor "openai" (cualquier API compatible: OpenAI, Groq, OpenRouter, LM Studio, vLLM).
-# La llave solo vive en el .env, nunca en la base ni en el panel.
-LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 
-
-# Prompt por DEFAULT (sin versiones en bot_ajustes). El que se usa de verdad se
-# cambia desde la página o /admin.
-# Reglas cortas y concretas: los modelos chicos (2-3B) siguen mejor
-# una lista numerada que un párrafo.
+# ──────────────────────────────────────────────────────────────────────
+# 2. EL PROMPT  ⭐
+# ──────────────────────────────────────────────────────────────────────
+# Este es el prompt por DEFAULT. El que se usa de verdad se cambia en vivo
+# desde la página o /admin (tabla bot_ajustes), sin reiniciar.
+#
+# ⭐ Con modelos chicos (2-4 B) una lista numerada de reglas cortas funciona
+#    mejor que un párrafo bonito.
+# 🔧 Prueba: quitar una regla y ver si el bot la sigue cumpliendo por sí solo;
+#    cada regla cuesta tokens en CADA mensaje. Compáralo con el benchmark.
 SYSTEM_PROMPT = """Eres el asistente de Biaani STEAM Maker Space (Oaxaca) y atiendes por WhatsApp, Telegram y la página web.
 
 Reglas:
@@ -52,6 +83,15 @@ Reglas:
 
 
 def armar_contexto(company_context: dict | None, conversation_summary: str = "") -> str:
+    """
+    ⭐ Lo que el bot "sabe" en este turno, en etiquetas tipo XML:
+
+        <informacion_oficial>    los fragmentos del RAG (conocimiento/*.md)
+        <resumen_conversacion>   la memoria larga del cliente (app/memoria.py)
+
+    Las etiquetas le ayudan al modelo a no mezclar "lo que dice Biaani"
+    con "lo que dijo el cliente".
+    """
     partes = []
 
     if company_context:
@@ -69,43 +109,68 @@ def armar_contexto(company_context: dict | None, conversation_summary: str = "")
     return "\n\n".join(partes)
 
 
+# ──────────────────────────────────────────────────────────────────────
+# 3. CONTESTAR AL CLIENTE
+# ──────────────────────────────────────────────────────────────────────
+
 def generate_response(
     messages: list,
-    model: str = None,
-    company_context: dict = None,
+    model: str | None = None,
+    company_context: dict | None = None,
     conversation_summary: str = "",
-    cfg=None,
+    cfg: settings.Config | None = None,
 ) -> str:
-    """cfg = foto de settings.actual() tomada al llegar el mensaje (no cambia a media respuesta)."""
-    from app import settings
+    """
+    messages = historial reciente [{role, content}, ...], el último es la pregunta.
+    cfg      = foto de los ajustes tomada al llegar el mensaje (no cambia a media respuesta).
+    model    = solo para el chat de consola (--model).
+    """
     cfg = cfg or settings.actual()
-    if model and model != cfg.modelo:   # --model del chat de consola
+    if model and model != cfg.modelo:
         cfg = replace(cfg, modelo=model)
     return generate_response_detalle(messages, company_context, conversation_summary, cfg)[0]
 
 
-def generate_response_detalle(messages: list, company_context: dict = None,
-                              conversation_summary: str = "", cfg=None):
-    """Igual que generate_response pero devuelve también la respuesta cruda de Ollama (métricas)."""
-    from app import settings
+def generate_response_detalle(messages: list, company_context: dict | None = None,
+                              conversation_summary: str = "", cfg: settings.Config | None = None):
+    """Igual que generate_response, pero devuelve también la respuesta cruda (métricas)."""
     cfg = cfg or settings.actual()
+    # El mensaje "system" = reglas + información oficial + resumen.
+    sistema = cfg.system_prompt + "\n\n" + armar_contexto(company_context, conversation_summary)
+    enviados = [{"role": "system", "content": sistema}, *messages]
+    log_entrada(cfg, enviados, company_context)
+    return _chat(enviados, cfg)
 
-    # Cómo se apaga el thinking: lo eligió la autoprueba (app/verificar_modelo.py)
-    from app.verificar_modelo import MODOS
-    think, sufijo = MODOS.get(cfg.modo_thinking, MODOS["api"])
+
+def completar(instrucciones: str, texto: str, cfg: settings.Config | None = None,
+              max_tokens: int = 400) -> str:
+    """
+    Una tarea suelta, sin RAG ni historial: instrucciones (system) + texto (user).
+    La usa app/memoria.py para resumir. Temperatura baja: aquí queremos exactitud.
+    """
+    cfg = replace(cfg or settings.actual(), temperatura=0.1, num_predict=max_tokens, log_llm=0)
+    return _chat([{"role": "system", "content": instrucciones},
+                  {"role": "user", "content": texto}], cfg)[0]
+
+
+# ──────────────────────────────────────────────────────────────────────
+# 4. LA LLAMADA AL MODELO
+# ──────────────────────────────────────────────────────────────────────
+
+def _chat(enviados: list, cfg) -> tuple[str, dict]:
+    """Manda los mensajes a Ollama (o a la API tipo OpenAI) y limpia la respuesta."""
+
+    # ⭐ Qwen3 y otros modelos "piensan" (<think>) antes de contestar: más lento y
+    #    más tokens. La autoprueba (app/verificar_modelo.py) eligió cómo apagarlo:
+    #    think=False de Ollama y/o el texto "/no_think" al final del system.
     if cfg.proveedor == "openai":
         think, sufijo = None, ""
+    else:
+        think, sufijo = MODOS.get(cfg.modo_thinking, MODOS["api"])
+    if sufijo:
+        enviados = [{**enviados[0], "content": enviados[0]["content"] + sufijo}, *enviados[1:]]
 
-    system_message = {
-        "role": "system",
-        # El interruptor /no_think de Qwen3 va al final, igual que en la prueba
-        "content": cfg.system_prompt + "\n\n" + armar_contexto(company_context, conversation_summary) + sufijo,
-    }
-
-    enviados = [system_message, *messages]
-    log_entrada(cfg, enviados, company_context)
     t0 = time.perf_counter()
-
     try:
         if cfg.proveedor == "openai":
             response = _chat_openai(enviados, cfg)
@@ -114,13 +179,14 @@ def generate_response_detalle(messages: list, company_context: dict = None,
                 model=cfg.modelo,
                 messages=enviados,
                 keep_alive=cfg.keep_alive,
-                **({"think": think} if think is not None else {}),
+                think=think,
+                # 🔧 Las perillas del modelo (se cambian en vivo desde la página):
                 options={
-                    "temperature": cfg.temperatura,
-                    "top_p": cfg.top_p,
-                    "repeat_penalty": cfg.repeat_penalty,
-                    "num_ctx": cfg.num_ctx,
-                    "num_predict": cfg.num_predict,
+                    "temperature": cfg.temperatura,       # 0 = siempre lo mismo · 1 = creativo
+                    "top_p": cfg.top_p,                   # recorta palabras poco probables
+                    "repeat_penalty": cfg.repeat_penalty, # castiga repetir frases
+                    "num_ctx": cfg.num_ctx,               # memoria de trabajo (tokens); más = más VRAM
+                    "num_predict": cfg.num_predict,       # tope de tokens de la respuesta
                 },
             )
     except Exception:
@@ -130,20 +196,17 @@ def generate_response_detalle(messages: list, company_context: dict = None,
                   time.perf_counter() - t0)
         raise
 
-    crudo = response["message"]["content"] or ""
     if settings.tiene_thinking(response):
         # Red de seguridad: nunca mandarle al cliente el razonamiento interno
         log.warning("El modelo %s devolvió thinking pese a think=False; se quita de la respuesta.",
                     cfg.modelo)
-    respuesta = settings.quitar_thinking(crudo)
+    respuesta = settings.quitar_thinking(response["message"]["content"] or "")
     log_salida(cfg, respuesta, response, time.perf_counter() - t0)
     return respuesta, response
 
 
 def _chat_openai(enviados: list, cfg) -> dict:
-    """POST {host}/chat/completions de una API compatible con OpenAI. Devuelve la forma de Ollama."""
-    import httpx
-
+    """📦 POST {host}/chat/completions (formato OpenAI). Devuelve la misma forma que Ollama."""
     host = (cfg.host or "https://api.openai.com/v1").rstrip("/")
     r = httpx.post(
         f"{host}/chat/completions",
@@ -158,37 +221,28 @@ def _chat_openai(enviados: list, cfg) -> dict:
     return {"message": {"role": "assistant", "content": d["choices"][0]["message"]["content"] or ""},
             "prompt_eval_count": uso.get("prompt_tokens"), "eval_count": uso.get("completion_tokens")}
 
-
-# ==========================================
-# LOGS
-# ==========================================
-def _corto(texto: str, n: int = 90) -> str:
-    texto = texto.replace("\n", " ⏎ ")
-    return texto if len(texto) <= n else texto[:n] + "…"
-
-
+# ──────────────────────────────────────────────────────────────────────
+# 5. LOGS  (cuánto se ve depende de --debug; ver app/logs.py)
+# ──────────────────────────────────────────────────────────────────────
 def log_entrada(cfg, enviados: list, company_context: dict | None):
     if not cfg.log_llm:
         return
-    log.info(f"──── entrada → {cfg.modelo} · {len(enviados)} mensajes "
-             f"(1 system + {len(enviados) - 1} de historial/pregunta)")
-    if company_context:
-        log.info(f"fragmentos RAG: {' | '.join(company_context)}")
-    else:
-        log.info("fragmentos RAG: ninguno")
+    log.info("──── entrada → %s · %d mensajes (1 system + %d de historial/pregunta)",
+             cfg.modelo, len(enviados), len(enviados) - 1)
+    log.info("fragmentos RAG: %s", " | ".join(company_context) if company_context else "ninguno")
     for i, m in enumerate(enviados):
         contenido = m.get("content") or ""
         vacio = "  ⚠ VACÍO" if not contenido.strip() else ""
         if cfg.log_llm >= 2:
-            log.info(f"[{i}] {m['role']} ({len(contenido)} chars){vacio}:\n{contenido}\n")
+            log.info("[%d] %s (%d chars)%s:\n%s\n", i, m["role"], len(contenido), vacio, contenido)
         else:
-            muestra = "(reglas + contexto)" if m["role"] == "system" else _corto(contenido)
-            log.info(f"[{i}] {m['role']:9} {len(contenido):5} chars{vacio}  {muestra}")
+            muestra = "(reglas + contexto)" if m["role"] == "system" else corto(contenido, 90)
+            log.info("[%d] %-9s %5d chars%s  %s", i, m["role"], len(contenido), vacio, muestra)
 
 
 def log_salida(cfg, respuesta: str, r, segundos: float):
     if not cfg.log_llm:
         return
-    log.info(f"──── salida en {segundos:.2f} s · leyó {r.get('prompt_eval_count')} tokens, "
-             f"generó {r.get('eval_count')} tokens")
-    log.info(f"respuesta: {respuesta if cfg.log_llm >= 2 else _corto(respuesta, 200)}")
+    log.info("──── salida en %.2f s · leyó %s tokens, generó %s tokens",
+             segundos, r.get("prompt_eval_count"), r.get("eval_count"))
+    log.info("respuesta: %s", respuesta if cfg.log_llm >= 2 else corto(respuesta, 200))

@@ -13,7 +13,8 @@
 # Qué hace (cada paso es idempotente):
 #   1. submódulo conocimiento/   2. .venv + requirements.txt   3. modelos de Ollama
 #   4. base de datos (python -m app.database.setup)            5. Tailscale Funnel → puerto
-#   6. servicio systemd biaani-bot (con tu usuario y esta ruta), habilitado y arrancado
+#   6. servicio systemd biaani-bot (con tu usuario y esta ruta), habilitado y arrancado,
+#      y el timer biaani-memoria (resúmenes de conversación cada noche)
 #   7. muestra el log de arranque
 #
 # Correr como tu usuario normal (no root); pide sudo solo para Funnel y systemd.
@@ -130,6 +131,15 @@ sudo systemctl enable "$SERVICIO" >/dev/null
 inicio="$(date '+%Y-%m-%d %H:%M:%S')"
 sudo systemctl restart "$SERVICIO"
 ok "Instalado en /etc/systemd/system/$SERVICIO.service (usuario $USUARIO, puerto $PUERTO)"
+
+# Repaso nocturno de la memoria (python -m app.memoria a las 3:00)
+for u in biaani-memoria.service biaani-memoria.timer; do
+  sed -e "s|/home/biaani/projects/chatbot|$REPO|g" -e "s|^User=.*|User=$USUARIO|" \
+      "deploy/$u" | sudo tee "/etc/systemd/system/$u" >/dev/null
+done
+sudo systemctl daemon-reload
+sudo systemctl enable --now biaani-memoria.timer >/dev/null
+ok "Resumen nocturno de conversaciones: biaani-memoria.timer (systemctl list-timers biaani-memoria)"
 
 # ---------- 7. Primer arranque ----------
 paso "Primer arranque (log de los últimos segundos)"

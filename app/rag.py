@@ -1,4 +1,10 @@
 """
+╭──────────────────────────────────────────────────────────────────────╮
+│  rag.py · Búsqueda en el conocimiento (RAG)  ⭐                       │
+╰──────────────────────────────────────────────────────────────────────╯
+RAG = en vez de meterle al modelo TODO lo que sabe Biaani, se buscan los 3
+pedazos más parecidos a la pregunta y solo esos van al prompt.
+
 Mini RAG de Biaani: indexa los .md del submódulo `conocimiento/` en Chroma
 y recupera los fragmentos más parecidos a la pregunta del usuario.
 
@@ -7,6 +13,11 @@ Sigue las reglas del README del repo de conocimiento:
 - Se quitan el frontmatter (--- ... ---) y los comentarios HTML.
 - README.md no se indexa.
 - [COMPLETAR: ...] se reemplaza para que el bot nunca lo muestre.
+
+🔧 Perillas: RAG_TOP_K (cuántos pedazos) y RAG_MAX_DIST (qué tan parecidos),
+   también en vivo desde la página. EMBED_MODEL cambia cómo se "entiende" el
+   texto: probarlo con el benchmark (bench/).
+📦 Chroma (la base de vectores) se usa como en cualquier tutorial.
 
 Uso manual (reindexar a la fuerza):
     python -m app.rag --reindex

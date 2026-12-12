@@ -1,3 +1,12 @@
+"""
+╭──────────────────────────────────────────────────────────────────────╮
+│  telegram_bot.py · Canal Telegram                                     │
+╰──────────────────────────────────────────────────────────────────────╯
+Lo prende api.py al arrancar. Solo puede haber UN proceso con el mismo
+TELEGRAM_TOKEN: si corres uno a mano, detén antes el servicio.
+
+Leyenda:  ⭐ interesante · 🔧 para probar · 📦 estándar (no hace falta moverle)
+"""
 import logging
 import os
 import time
@@ -25,6 +34,9 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 log = logging.getLogger("biaani.telegram")
 
 
+# ──────────────────────────────────────────────────────────────────────
+# 1. /start  🔧 el saludo cuando alguien abre el bot por primera vez
+# ──────────────────────────────────────────────────────────────────────
 async def start(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
@@ -46,6 +58,9 @@ async def start(
     )
 
 
+# ──────────────────────────────────────────────────────────────────────
+# 2. CADA MENSAJE DE TEXTO  ⭐ igual que WhatsApp: todo pasa por conversation.py
+# ──────────────────────────────────────────────────────────────────────
 async def responder(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -101,6 +116,11 @@ async def responder(
         )
 
 
+# ──────────────────────────────────────────────────────────────────────
+# 3. ARMADO DEL BOT  📦 python-telegram-bot estándar: handlers + polling
+# ──────────────────────────────────────────────────────────────────────
+# Polling = el bot le pregunta a Telegram cada rato "¿hay mensajes?".
+# No necesita URL pública (a diferencia del webhook de WhatsApp).
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     """Errores de Telegram fuera de los handlers (red, polling, conflicto de token...)."""
     log.error("Error de Telegram: %r", context.error, exc_info=context.error)
