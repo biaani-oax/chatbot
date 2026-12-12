@@ -1,3 +1,22 @@
+"""
+╭──────────────────────────────────────────────────────────────────────╮
+│  api.py · El servidor: WhatsApp entra por aquí y aquí se prende todo  │
+╰──────────────────────────────────────────────────────────────────────╯
+
+Se arranca con `python -m app --debug 1` (ver app/__main__.py) o con el
+servicio systemd. Al prender: Postgres → tablas → RAG → ajustes en vivo →
+Telegram. Rutas:
+
+    GET  /          ¿estás vivo?
+    GET  /webhook   Meta verifica que el webhook es nuestro (una vez)
+    POST /webhook   Meta entrega mensajes y estados de WhatsApp
+    /admin/...      ajustes en vivo (app/admin.py)
+    /web/mensaje    burbuja de chat de la página (app/web_chat.py)
+
+La lógica del bot NO está aquí: está en app/conversation.py.
+
+Leyenda:  ⭐ interesante · 🔧 para probar · 📦 estándar (no hace falta moverle)
+"""
 import os
 import time
 import asyncio
@@ -25,9 +44,9 @@ from app.tailscale import revisar_funnel
 from app.telegram_bot import construir_app
 from app.web_chat import limpiar_cada_dia, router as web_router
 
-# ==========================================
-# CONFIGURACIÓN
-# ==========================================
+# ──────────────────────────────────────────────────────────────────────
+# 1. CONFIGURACIÓN  (todo sale del .env)
+# ──────────────────────────────────────────────────────────────────────
 VERIFY_TOKEN = os.getenv("META_VERIFY_TOKEN")   # usa el nombre que ya tengas en tu .env
 WHATSAPP_TOKEN = os.getenv("META_ACCESS_TOKEN")
 PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
@@ -56,9 +75,11 @@ def revisar_config_whatsapp():
                     ", ".join(faltan))
     else:
         log.info("WhatsApp configurado (número %s, Graph %s).", PHONE_NUMBER_ID, GRAPH_VERSION)
-# ==========================================
-# INICIALIZACIÓN DE TELEGRAM
-# ==========================================
+# ──────────────────────────────────────────────────────────────────────
+# 2. ARRANQUE Y APAGADO  ⭐ el orden en que se prende todo
+# ──────────────────────────────────────────────────────────────────────
+# 📦 `lifespan` es el patrón estándar de FastAPI: lo de antes del `yield` corre
+#    al arrancar, lo de después al apagar.
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
@@ -112,9 +133,9 @@ async def lifespan(app: FastAPI):
             t.cancel()
         await _meta.aclose()
         await close_db()
-# ==========================================
-# APLICACIÓN FASTAPI
-# ==========================================
+# ──────────────────────────────────────────────────────────────────────
+# 3. LA APLICACIÓN  📦 FastAPI estándar: se arma igual en cualquier proyecto
+# ──────────────────────────────────────────────────────────────────────
 app = FastAPI(
     title="Biaani Chatbot API",
     description="Webhook y API del chatbot Biaani",
@@ -154,9 +175,9 @@ def normalizar_mx(numero: str) -> str:
         return "52" + numero[3:]
     return numero
 
-# ==========================================
-# ENVÍO DE MENSAJES A WHATSAPP
-# ==========================================
+# ──────────────────────────────────────────────────────────────────────
+# 4. ENVIAR A WHATSAPP  📦 la API de Meta (Graph) siempre se llama así
+# ──────────────────────────────────────────────────────────────────────
 async def enviar_whatsapp(destino: str, texto: str):
     destino = normalizar_mx(destino)
     url = f"https://graph.facebook.com/{GRAPH_VERSION}/{PHONE_NUMBER_ID}/messages"
@@ -181,9 +202,9 @@ async def enviar_whatsapp(destino: str, texto: str):
     else:
         # 401 = token vencido; 131030 = número no está en la lista de prueba; etc.
         log.error("Meta rechazó el envío a %s: HTTP %s %s", destino, r.status_code, r.text)
-# ==========================================
-# PROCESAMIENTO DE MENSAJES
-# ==========================================
+# ──────────────────────────────────────────────────────────────────────
+# 5. PROCESAR LO QUE LLEGA  ⭐ filtros antes de gastar tiempo del LLM
+# ──────────────────────────────────────────────────────────────────────
 async def procesar(data: dict):
     for _, value in cambios(data):
         contactos = {c.get("wa_id"): c.get("profile", {}).get("name") for c in value.get("contacts", [])}
@@ -230,9 +251,9 @@ async def procesar(data: dict):
                               numero, message_id[-8:], corto(texto, 40))
                 await enviar_whatsapp(numero, "Tuve un problema al procesar tu mensaje. Intenta de nuevo.")
 
-# ==========================================
-# VERIFICACIÓN DEL WEBHOOK DE META
-# ==========================================
+# ──────────────────────────────────────────────────────────────────────
+# 6. RUTAS  📦 el "apretón de manos" de Meta: igual en cualquier bot de WhatsApp
+# ──────────────────────────────────────────────────────────────────────
 @app.get("/")
 def home():
     return {"status": "online", "application": "Biaani Chatbot"}
@@ -255,9 +276,12 @@ async def verify_webhook(request: Request):
                     "META_VERIFY_TOKEN del .env (llegó %d caracteres).", len(token or ""))
 
     raise HTTPException(status_code=403, detail="Verificación incorrecta")
-# ==========================================
-# RECEPCIÓN DE MENSAJES DE WHATSAPP
-# ==========================================
+# ──────────────────────────────────────────────────────────────────────
+# 7. EL WEBHOOK  ⭐ contestar 200 rápido y procesar después
+# ──────────────────────────────────────────────────────────────────────
+# Meta espera respuesta en pocos segundos; si tardamos, reintenta y manda el
+# mismo mensaje otra vez. Por eso se contesta {"status": "received"} de una
+# vez y el trabajo pesado va en `background` (BackgroundTasks de FastAPI).
 @app.post("/webhook")
 async def receive_webhook(request: Request, background: BackgroundTasks):
     try:

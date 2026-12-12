@@ -4,22 +4,27 @@ Asistente de la academia Biaani: contesta dudas de clientes por WhatsApp (Meta C
 
 ---
 
-## 📍 Dónde estoy: `limpieza-debug`
+## 📍 Dónde estoy: `memoria-resumen` (encima de `limpieza-debug`)
 
 | | |
 |---|---|
-| **Objetivo** | Limpiar `app/api.py` y `app/llm.py` después de unir las ramas, y arrancar con `python -m app --debug N`. |
-| **Estado** | En PR. El cambio de modelo en vivo ya se probó en el servidor con Ollama real. |
-| **Termina cuando** | En el servidor, con el servicio nuevo, el arranque dice `Iniciando servidor Biaani (--debug 1: ...)` y un mensaje por WhatsApp/Telegram se contesta igual que antes. |
+| **Objetivo** | Que el modelo chico reciba un **resumen** de la conversación + solo los últimos mensajes, en vez de todo el historial. Y comentarios didácticos en el código. |
+| **Estado** | En PR, probado con Postgres real y un LLM simulado. Falta probar en el servidor con Ollama. |
+| **Termina cuando** | Después de 10 mensajes con el bot, `python -m app.memoria --ver ID` muestra un resumen que tiene sentido, y el bot sigue recordando el nombre del cliente. |
 
 ### Pendientes
-- [ ] `git pull`, volver a copiar el servicio (`sudo cp deploy/biaani-bot.service /etc/systemd/system/ && sudo systemctl daemon-reload`) y `sudo systemctl restart biaani-bot`
-- [ ] Probar `--debug 2` a mano (ver "Nivel de depuración") y regresar a `1`
+- [ ] Fusionar primero `limpieza-debug` (PR #9) y retargetear este PR a `main`
+- [ ] `git pull` y `./deploy/instalar.sh` (o copiar a mano `biaani-memoria.service` y `.timer`, ver "Memoria larga")
+- [ ] Platicar 10+ mensajes con el bot y revisar el resumen; ajustar `INSTRUCCIONES` en `app/memoria.py` si hace falta
 
 ### Qué cambió
-- `python -m app` (nuevo `app/__main__.py`) arranca uvicorn con `--debug 0-3`, `--host`, `--port`, `--reload`. También `BIAANI_DEBUG` en el `.env`. El servicio lo usa.
-- `api.py`: un solo cliente HTTP para Meta, recorrido del webhook en un solo lugar (`cambios()`), cada mensaje se anuncia una vez en INFO (antes salía dos veces), tareas de fondo se cancelan aunque falle el arranque.
-- `llm.py`: imports arriba, logs con `corto()` de `app/logs.py`, sin `OLLAMA_MODEL` (lo lee `settings.py`).
+- Nuevo `app/memoria.py`: resumen automático cada `RESUMEN_CADA` mensajes (en segundo plano) y repaso nocturno (`python -m app.memoria`, timer de systemd a las 3:00).
+- `conversation.py` manda resumen + mensajes que el resumen no cubre (mínimo `RESUMEN_RECIENTES`). Columna nueva `conversations.resumen_hasta` (se crea sola al arrancar).
+- `llm.py`: `completar()` para tareas sueltas como resumir; la llamada al modelo quedó en `_chat()`.
+- Comentarios con leyenda ⭐ 🔧 📦 en `api.py`, `conversation.py`, `llm.py`, `memoria.py`, `telegram_bot.py`, `rag.py` y `database/`.
+
+### Antes: `limpieza-debug` (PR #9)
+`python -m app --debug N`, limpieza de `api.py` y `llm.py`.
 
 ### Qué se unió antes (en `main`)
 - **#7 (ajustes desde la página + canal web)** y **#5/#8 (configuración en vivo)** hacían lo mismo con dos tablas distintas (`bot_ajustes` y `bot_config`). Quedó **una**: `bot_ajustes`, la que ya usa la página. `app/ajustes.py` se reemplazó por `app/settings.py`, que agrega lo que faltaba: foto por mensaje, autoprueba al cambiar modelo/máquina/proveedor y espera de mensajes mientras tanto.
@@ -37,7 +42,7 @@ Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de est
 |---|---|---|
 | `minirag` | RAG con Chroma + webhook limpio | ✅ En `main` (PR #1) |
 | `instalacion-base-datos` | Script `python -m app.database.setup` y base `biaani_chatbot` | ✅ En `main` (PR #2) |
-| `memoria` | Memoria larga: llenar `conversations.summary` (hoy siempre vacío) y guardar datos del usuario (nombre, intereses) en una tabla `perfil`, para que los recuerde aunque pasen más mensajes que el historial o días | **Prioridad media** (la memoria corta ya funciona con el historial; por defecto 10) |
+| `memoria-resumen` | Memoria larga: `conversations.summary` se llena solo cada 10 mensajes y cada noche; el LLM recibe resumen + últimos mensajes. Ver **Memoria larga** | En PR |
 | `tailscale-systemd` | Funnel en lugar de ngrok + servicio systemd | ✅ En `main` (PR #3) |
 | `limpieza-debug` | Limpieza de `api.py`/`llm.py` y `python -m app --debug N` | En PR |
 | `logs-funnel` | Logs con `LOG_LEVEL`, aviso al arrancar si Tailscale Funnel no publica el puerto, e instalador `deploy/instalar.sh` | ✅ En `main` (PR #4) |
@@ -213,6 +218,8 @@ CHECK_FUNNEL=1           # 0 = no revisar Tailscale Funnel al arrancar (Windows,
 RAG_TOP_K=3              # fragmentos que se mandan al LLM
 RAG_MAX_DIST=1.0         # descarta fragmentos más lejanos (0 = idéntico); calibrar
 MAX_EDAD_MENSAJE=600     # segundos; mensajes más viejos no se contestan
+RESUMEN_CADA=10          # memoria larga: cada cuántos mensajes nuevos se rehace el resumen
+RESUMEN_RECIENTES=2      # mensajes que siempre van al LLM aunque ya estén resumidos
 
 # Ajustes en vivo (ver "Ajustes en vivo"). OLLAMA_MODEL, OLLAMA_HOST, OLLAMA_KEEP_ALIVE,
 # MAX_HISTORY_MESSAGES, RAG_TOP_K, RAG_MAX_DIST y los LLM_* de aquí son solo el DEFAULT:
@@ -359,6 +366,44 @@ En el servicio el nivel va en `ExecStart` (`--debug 1`). Para cambiarlo: `sudo s
 Probar sin WhatsApp ni Postgres: `python -m app.main` (chat en consola con el RAG).
 
 ---
+
+## 🧠 Memoria larga (resumen de cada conversación)
+
+Un modelo de 3-4 B se alenta y se confunde con mucho historial. Por eso cada conversación tiene un **resumen** (`conversations.summary`) y el bot le manda al LLM el resumen + solo los mensajes que el resumen aún no cubre:
+
+| Momento | Qué recibe el LLM |
+|---|---|
+| Conversación nueva (sin resumen) | Los últimos mensajes (hasta `historial`, 10 por defecto), como antes |
+| Al juntar `RESUMEN_CADA` (10) mensajes sin resumir | Se hace el resumen en segundo plano; el cliente no espera |
+| Después | Resumen + mensajes posteriores (mínimo `RESUMEN_RECIENTES`, 2, para no perder el hilo) |
+| Cada noche a las 3:00 | `biaani-memoria.timer` actualiza todas las conversaciones con mensajes nuevos; si no hay, no hace nada |
+
+`conversations.resumen_hasta` guarda el id del último mensaje que ya está dentro del resumen.
+
+```bash
+python -m app.memoria             # actualizar ya todas las conversaciones con algo nuevo
+python -m app.memoria --ver 12    # ver el resumen de la conversación 12
+systemctl list-timers biaani-memoria
+journalctl -u biaani-memoria      # qué hizo anoche
+```
+
+Instalar el timer a mano (`deploy/instalar.sh` ya lo hace; ajusta usuario y ruta si no son `biaani` y `/home/biaani/projects/chatbot`):
+```bash
+sudo cp deploy/biaani-memoria.service deploy/biaani-memoria.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now biaani-memoria.timer
+```
+
+Qué guarda el resumen lo deciden las `INSTRUCCIONES` en `app/memoria.py` (ahí hay variantes para probar). Usa el mismo modelo y máquina que el bot (ajustes en vivo).
+
+### Cómo leer los comentarios del código
+
+| Marca | Significa |
+|---|---|
+| ⭐ | Lo interesante: aquí se decide cómo se comporta el bot |
+| 🔧 | Perilla para probar: cambia el valor y compara (a mano o con el benchmark) |
+| 📦 | Estándar (FastAPI, Postgres, Telegram, systemd...): se escribe igual en cualquier proyecto, no hace falta moverle |
+
+Para entender el bot, lee en este orden: `app/conversation.py` → `app/memoria.py` → `app/llm.py` → `app/rag.py` → `app/api.py`.
 
 ## 🎛️ Ajustes en vivo (página y API `/admin`)
 
