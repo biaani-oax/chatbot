@@ -23,6 +23,7 @@ from telegram.ext import (
 )
 
 from app.conversation import process_incoming_message
+from app import continuar
 from app.logs import corto
 
 
@@ -42,6 +43,15 @@ async def start(
 ):
     if update.effective_user:
         log.info("/start de %s", update.effective_user.id)
+
+    # Botón "Telegram" de la burbuja web: t.me/<bot>?start=WEB-XXXXXX llega como
+    # "/start WEB-XXXXXX". Se procesa como un mensaje normal: conversation.py ve la
+    # referencia, copia la conversación web y el bot contesta con ese contexto.
+    codigo = continuar.buscar_referencia(" ".join(context.args or []))
+    if codigo and update.effective_user and update.message:
+        return await responder(update, context,
+                               texto=f"Hola, vengo de la página y quiero hacer un pedido (ref. {codigo})")
+
     await update.message.reply_text(
         "¡Hola! Soy el asistente de Biaani. "
         "¿En qué te puedo ayudar?"
@@ -53,13 +63,17 @@ async def start(
 # ──────────────────────────────────────────────────────────────────────
 async def responder(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE
+    context: ContextTypes.DEFAULT_TYPE,
+    texto: str = None,
 ):
+    """`texto` reemplaza al del mensaje (lo usa /start con referencia web;
+    los mensajes de Telegram no se pueden modificar)."""
 
     usuario = update.effective_user
     mensaje = update.message
+    texto = texto or (mensaje.text if mensaje else None)
 
-    if not usuario or not mensaje or not mensaje.text:
+    if not usuario or not mensaje or not texto:
         return
 
     nombre = " ".join(
@@ -67,7 +81,7 @@ async def responder(
         if parte
     )
 
-    log.info("← %s (%s): %s", usuario.id, nombre or "?", corto(mensaje.text))
+    log.info("← %s (%s): %s", usuario.id, nombre or "?", corto(texto))
     t0 = time.perf_counter()
 
     await context.bot.send_chat_action(
@@ -80,7 +94,7 @@ async def responder(
             platform="telegram",
             platform_user_id=str(usuario.id),
             display_name=nombre or None,
-            text=mensaje.text,
+            text=texto,
             platform_message_id=f"{usuario.id}:{mensaje.message_id}"
         )
 
@@ -94,7 +108,7 @@ async def responder(
 
     except Exception:
         log.exception("Error procesando mensaje de Telegram de %s (texto=%s)",
-                      usuario.id, corto(mensaje.text, 40))
+                      usuario.id, corto(texto, 40))
 
         await mensaje.reply_text(
             "Tuve un problema al procesar tu mensaje. "

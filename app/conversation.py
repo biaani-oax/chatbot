@@ -18,7 +18,7 @@ Leyenda:  ⭐ interesante · 🔧 para probar · 📦 estándar (no hace falta m
 import asyncio
 import logging
 
-from app import memoria, rag, settings
+from app import continuar, memoria, rag, settings
 from app.database.connection import get_pool
 from app.llm import generate_response
 
@@ -31,6 +31,7 @@ async def process_incoming_message(
     display_name: str | None,
     text: str,
     platform_message_id: str | None = None,
+    extra: dict | None = None,
 ) -> str | None:
     """
     Devuelve la respuesta, o None si no hay que contestar
@@ -39,13 +40,16 @@ async def process_incoming_message(
     ⭐ Toma UNA foto de los ajustes (cfg) al empezar y la usa hasta el final:
        si en la página cambian el modelo a media respuesta, esta no se corta.
        Si hay una autoprueba del modelo en curso, el mensaje espera aquí.
+
+    `extra` (opcional, lo usa la web): aquí se dejan datos para la página, por ahora
+    extra["continuar"] = botones de WhatsApp/Telegram cuando la persona quiere pedir algo.
     """
     async with settings.turno() as cfg:
         return await _procesar(cfg, platform, platform_user_id, display_name,
-                               text, platform_message_id)
+                               text, platform_message_id, extra)
 
 
-async def _procesar(cfg, platform, platform_user_id, display_name, text, platform_message_id):
+async def _procesar(cfg, platform, platform_user_id, display_name, text, platform_message_id, extra=None):
     pool = get_pool()
 
     # ──────────────────────────────────────────────────────────────────
@@ -71,6 +75,13 @@ async def _procesar(cfg, platform, platform_user_id, display_name, text, platfor
             RETURNING id, summary, resumen_hasta
         """, user_id)
         conversation_id = conv["id"]
+
+        # ¿Viene de la burbuja web con una referencia (WEB-XXXXXX)? Se copia aquí la
+        # conversación web, antes del mensaje nuevo (ver app/continuar.py).
+        if platform != "web":
+            codigo = continuar.buscar_referencia(text)
+            if codigo:
+                await continuar.vincular(conn, codigo, user_id, conversation_id)
 
         # El mensaje. WhatsApp reintenta si tardamos: con el id de la plataforma
         # y ON CONFLICT DO NOTHING, un mensaje repetido no se contesta dos veces.
@@ -109,6 +120,23 @@ async def _procesar(cfg, platform, platform_user_id, display_name, text, platfor
     if not cfg.piloto_automatico:
         log.info("piloto automático APAGADO: no se contesta a %s:%s", platform, platform_user_id)
         return None
+
+    # Web + intención de pedido: no se pasa por el modelo. Mensaje fijo y botones para
+    # seguir por WhatsApp/Telegram con una referencia (app/continuar.py). Los pedidos se
+    # registran en Google Sheets desde la plataforma, no aquí.
+    if platform == "web" and continuar.es_pedido(text):
+        async with pool.acquire() as conn, conn.transaction():
+            datos = continuar.enlaces(await continuar.referencia_para(conn, user_id))
+            respuesta = continuar.mensaje(datos)
+            await conn.execute(
+                "INSERT INTO messages (conversation_id, role, content, metadata) VALUES ($1, 'assistant', $2, $3::jsonb)",
+                conversation_id, respuesta, continuar.metadata_enlaces(datos))
+            await conn.execute(
+                "UPDATE conversations SET updated_at = NOW() WHERE id = $1", conversation_id)
+        log.info("web:%s quiere pedir → referencia %s", platform_user_id[:10], datos["ref"])
+        if extra is not None:
+            extra["continuar"] = datos
+        return respuesta
 
     # ──────────────────────────────────────────────────────────────────
     # 3. RAG: solo los fragmentos de conocimiento que tienen que ver

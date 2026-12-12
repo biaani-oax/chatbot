@@ -242,6 +242,12 @@ ADMIN_CORS_ORIGINS=      # solo si un navegador llama /admin directo: https://bi
 WEB_CHAT_TOKEN=
 WEB_RETENCION_DIAS=30    # conversaciones de la burbuja sin mensajes en N días se borran (0 = nunca)
 
+# Pedidos desde la burbuja → WhatsApp/Telegram (app/continuar.py)
+WHATSAPP_NUMERO_PUBLICO= # número que la gente ve, con lada, solo dígitos. Vacío = sin botón de WhatsApp
+TELEGRAM_USUARIO=        # usuario del bot sin @ (vacío = se toma de Telegram al arrancar)
+REF_VIGENCIA_DIAS=30     # días que vale la referencia WEB-XXXXXX
+PEDIDO_PALABRAS=         # palabras extra que cuentan como pedido, separadas por coma
+
 # Solo para la instalación (opcional): cuenta admin de Postgres para crear usuario y base.
 # Mejor pásala con --admin-url y no la dejes guardada aquí.
 # DATABASE_ADMIN_URL=postgresql://postgres:clave_admin@localhost:5432/postgres
@@ -250,6 +256,8 @@ WEB_RETENCION_DIAS=30    # conversaciones de la burbuja sin mensajes en N días 
 ### Canal web (burbuja de chat)
 
 `POST /web/mensaje` con el encabezado `X-Biaani-Token` (= `WEB_CHAT_TOKEN`). Sin la llave responde 404, aunque Funnel publique el puerto. La llama el servidor de la página (`webpage/plataforma`), no el navegador. Los visitantes se guardan como `users.platform = 'web'`; los que no escriben en `WEB_RETENCION_DIAS` (30) se borran solos al arrancar y cada 24 h. WhatsApp y Telegram no se tocan.
+
+**Pedidos → WhatsApp/Telegram.** Si en la burbuja alguien quiere pedir, comprar, cotizar, apartar o inscribirse (regla fija en `app/continuar.py`, sin pasar por el modelo), el bot contesta un mensaje fijo y la respuesta trae `"continuar": {"ref": "WEB-7KQ2M9", "whatsapp": "https://wa.me/…", "telegram": "https://t.me/…?start=WEB-7KQ2M9"}`. La página lo muestra como botones. Cuando esa referencia llega por WhatsApp (va en el texto prellenado) o por el `/start` de Telegram, la conversación web se copia a la de ese número (metadata `{"origen": "web"}`), así el bot y el equipo ven lo que se habló. La referencia es de un solo uso y vence en `REF_VIGENCIA_DIAS`. Tabla: `web_referencias`. Los pedidos en sí se registran en Google Sheets desde la plataforma, no en esta base.
 
 Los ajustes del bot (modelo, temperatura, prompt, piloto automático...) se explican en **Ajustes en vivo**, más abajo.
 

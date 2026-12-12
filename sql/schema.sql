@@ -71,3 +71,18 @@ CREATE TABLE IF NOT EXISTS bot_autopruebas (
 -- resumen guardado en conversations.summary. 0 = todavía no hay resumen.
 ALTER TABLE conversations
 ADD COLUMN IF NOT EXISTS resumen_hasta BIGINT NOT NULL DEFAULT 0;
+
+-- Referencias de la burbuja web para seguir un pedido por WhatsApp/Telegram
+-- (app/continuar.py). Un solo uso: al llegar "WEB-XXXXXX" por WhatsApp o Telegram,
+-- la conversación web se copia a la de ese número y se marca usado_por.
+-- Se borra sola con el visitante web (retención de 30 días).
+CREATE TABLE IF NOT EXISTS web_referencias (
+    codigo VARCHAR(12) PRIMARY KEY,
+    web_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    creado TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    usado_por BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    usado_en TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_web_referencias_visitante
+ON web_referencias (web_user_id) WHERE usado_por IS NULL;

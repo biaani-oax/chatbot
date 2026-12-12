@@ -116,6 +116,11 @@ async def lifespan(app: FastAPI):
         await tg.start()
         await tg.updater.start_polling()
         app.state.telegram_app = tg
+
+        # Para el botón "Telegram" de la burbuja web (si no viene TELEGRAM_USUARIO en el .env)
+        from app import continuar
+        continuar.usar_usuario_telegram(tg.bot.username)
+
         log_app.info("Telegram iniciado (polling) como @%s.", tg.bot.username)
         log_app.info("Servidor Biaani listo.")
 

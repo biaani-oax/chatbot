@@ -10,8 +10,9 @@ nadie de internet puede usarla directo.
 
 Cada visitante llega con un identificador al azar (cookie en su navegador) y se guarda
 como users.platform = 'web'. Las conversaciones web sin mensajes en WEB_RETENCION_DIAS
-(30 por defecto) se borran solas una vez al día. Pendiente: pasar la conversación a
-WhatsApp/Telegram si la persona sigue por ahí.
+(30 por defecto) se borran solas una vez al día. Pasar la conversación a
+WhatsApp/Telegram si la persona sigue por ahí: listo en app/continuar.py (si quiere
+hacer un pedido, la respuesta trae "continuar" con botones y una referencia WEB-XXXXXX).
 """
 import logging
 import asyncio
@@ -45,13 +46,16 @@ async def mensaje_web(request: Request, m: MensajeWeb):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", m.visitante):
         raise HTTPException(status_code=422, detail="visitante no válido")
     log.info(f"Mensaje de {m.visitante[:10]}…: {m.texto[:60]!r}")
+    extra = {}
     respuesta = await process_incoming_message(
         platform="web",
         platform_user_id=m.visitante,
         display_name=None,
         text=m.texto,
+        extra=extra,
     )
-    return {"respuesta": respuesta}
+    # "continuar" solo viene cuando la persona quiere pedir algo (app/continuar.py)
+    return {"respuesta": respuesta, **extra}
 
 
 async def borrar_web_viejas() -> int:
