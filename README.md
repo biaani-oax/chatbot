@@ -4,21 +4,24 @@ Asistente de la academia Biaani: contesta dudas de clientes por WhatsApp (Meta C
 
 ---
 
-## 📍 Dónde estoy: `main` (todo unido)
+## 📍 Dónde estoy: `limpieza-debug`
 
 | | |
 |---|---|
-| **Objetivo** | Tener en `main` los ajustes en vivo de la página (#7), la configuración en vivo con autoprueba (#5/#8) y el benchmark (#6) funcionando juntos, con **una sola** tabla de ajustes (`bot_ajustes`). |
-| **Estado** | Unido y probado con Postgres real y un Ollama simulado. **Falta probar en el servidor.** |
-| **Termina cuando** | En el servidor: el arranque muestra `Autoprueba OK`, un cambio de modelo desde la página o `/admin` se prueba y se aplica sin reiniciar, y la burbuja web contesta. |
+| **Objetivo** | Limpiar `app/api.py` y `app/llm.py` después de unir las ramas, y arrancar con `python -m app --debug N`. |
+| **Estado** | En PR. El cambio de modelo en vivo ya se probó en el servidor con Ollama real. |
+| **Termina cuando** | En el servidor, con el servicio nuevo, el arranque dice `Iniciando servidor Biaani (--debug 1: ...)` y un mensaje por WhatsApp/Telegram se contesta igual que antes. |
 
 ### Pendientes
-- [ ] `git pull` en el servidor y `sudo systemctl restart biaani-bot`; ver `journalctl -u biaani-bot -f | grep -iE "ajustes|autoprueba"`
-- [ ] Agregar `ADMIN_TOKEN` al `.env` (solo si vas a usar la API `/admin`; la página no la necesita)
-- [ ] Desde la página, cambiar a `qwen3:4b` y revisar en el log (o en `GET /admin/estado`) qué modo de thinking eligió
-- [ ] Correr el benchmark (ver `bench/README.md`)
+- [ ] `git pull`, volver a copiar el servicio (`sudo cp deploy/biaani-bot.service /etc/systemd/system/ && sudo systemctl daemon-reload`) y `sudo systemctl restart biaani-bot`
+- [ ] Probar `--debug 2` a mano (ver "Nivel de depuración") y regresar a `1`
 
-### Qué se unió
+### Qué cambió
+- `python -m app` (nuevo `app/__main__.py`) arranca uvicorn con `--debug 0-3`, `--host`, `--port`, `--reload`. También `BIAANI_DEBUG` en el `.env`. El servicio lo usa.
+- `api.py`: un solo cliente HTTP para Meta, recorrido del webhook en un solo lugar (`cambios()`), cada mensaje se anuncia una vez en INFO (antes salía dos veces), tareas de fondo se cancelan aunque falle el arranque.
+- `llm.py`: imports arriba, logs con `corto()` de `app/logs.py`, sin `OLLAMA_MODEL` (lo lee `settings.py`).
+
+### Qué se unió antes (en `main`)
 - **#7 (ajustes desde la página + canal web)** y **#5/#8 (configuración en vivo)** hacían lo mismo con dos tablas distintas (`bot_ajustes` y `bot_config`). Quedó **una**: `bot_ajustes`, la que ya usa la página. `app/ajustes.py` se reemplazó por `app/settings.py`, que agrega lo que faltaba: foto por mensaje, autoprueba al cambiar modelo/máquina/proveedor y espera de mensajes mientras tanto.
 - `app/admin.py` (API `/admin`) ahora escribe versiones en `bot_ajustes`, con las **mismas claves** que la página.
 - La autoprueba usa `verificar()` de `app/verificar_modelo.py` (benchmark, #6).
@@ -36,6 +39,7 @@ Una rama = una mejora. Cada rama actualiza la sección **"Dónde estoy"** de est
 | `instalacion-base-datos` | Script `python -m app.database.setup` y base `biaani_chatbot` | ✅ En `main` (PR #2) |
 | `memoria` | Memoria larga: llenar `conversations.summary` (hoy siempre vacío) y guardar datos del usuario (nombre, intereses) en una tabla `perfil`, para que los recuerde aunque pasen más mensajes que el historial o días | **Prioridad media** (la memoria corta ya funciona con el historial; por defecto 10) |
 | `tailscale-systemd` | Funnel en lugar de ngrok + servicio systemd | ✅ En `main` (PR #3) |
+| `limpieza-debug` | Limpieza de `api.py`/`llm.py` y `python -m app --debug N` | En PR |
 | `logs-funnel` | Logs con `LOG_LEVEL`, aviso al arrancar si Tailscale Funnel no publica el puerto, e instalador `deploy/instalar.sh` | ✅ En `main` (PR #4) |
 | `config-en-vivo` | Configuración en vivo con autoprueba de thinking al arrancar y al cambiar de modelo, API `/admin` | ✅ En `main` (PR #5 + #8) |
 | `claude/project-thread-d4p077` | Ajustes del bot desde la página (`bot_ajustes`), piloto automático y canal web (burbuja de chat) | ✅ En `main` (PR #7) |
@@ -201,8 +205,9 @@ OLLAMA_KEEP_ALIVE=30m    # tiempo que el modelo se queda en VRAM sin mensajes
 EMBED_MODEL=qwen3-embedding:0.6b
 EMBED_NUM_GPU=           # vacío = GPU (default); 0 = forzar CPU
 MAX_HISTORY_MESSAGES=10  # mensajes previos (usuario + bot) que se mandan al LLM
-LOG_LEVEL=INFO           # DEBUG (todo, incluye el JSON de cada webhook) · INFO · WARNING · ERROR
-LOG_LLM=1                # 0 nada · 1 resumen · 2 todo lo que recibe el LLM (journalctl)
+BIAANI_DEBUG=            # 0-3, igual que --debug (ver "Nivel de depuración"); si se usa, ignora los dos de abajo
+LOG_LEVEL=INFO           # sin --debug: DEBUG · INFO · WARNING · ERROR
+LOG_LLM=1                # sin --debug: 0 nada · 1 resumen · 2 todo lo que recibe el LLM
 APP_PORT=8000            # puerto de uvicorn; se usa para revisar Funnel (si uvicorn trae --port, gana ese)
 CHECK_FUNNEL=1           # 0 = no revisar Tailscale Funnel al arrancar (Windows, ngrok)
 RAG_TOP_K=3              # fragmentos que se mandan al LLM
@@ -314,10 +319,25 @@ journalctl -u biaani-bot --since "1 hour ago"
 journalctl -u biaani-bot -p warning  # solo avisos y errores
 journalctl -u biaani-bot -b | grep -i funnel   # ¿qué dijo del Funnel al arrancar?
 sudo systemctl restart biaani-bot    # después de git pull o de cambiar el .env
-sudo systemctl stop biaani-bot       # para depurar a mano con uvicorn --reload
+sudo systemctl stop biaani-bot       # para depurar a mano con python -m app --reload
 ```
 
-Depurar a mano (en VS Code): primero `sudo systemctl stop biaani-bot` (solo puede haber **un** proceso: Telegram no acepta dos con el mismo token), luego `uvicorn app.api:app --reload --host 127.0.0.1 --port 8000`, y al terminar `sudo systemctl start biaani-bot`.
+Depurar a mano (en VS Code): primero `sudo systemctl stop biaani-bot` (solo puede haber **un** proceso: Telegram no acepta dos con el mismo token), luego `python -m app --debug 2 --reload`, y al terminar `sudo systemctl start biaani-bot`. (`uvicorn app.api:app ...` sigue funcionando; toma el nivel de `BIAANI_DEBUG` o de `LOG_LEVEL`/`LOG_LLM`.)
+
+#### Nivel de depuración (`--debug`)
+
+El servidor se arranca con `python -m app [--debug N] [--host 127.0.0.1] [--port 8000] [--reload]`. El chat de consola acepta lo mismo: `python -m app.main --debug 2`.
+
+| `--debug` | Qué se ve |
+|---|---|
+| `0` | Solo lo normal (INFO): mensajes que entran y salen, arranque, avisos y errores |
+| `1` | Lo de 0 + un resumen de cada llamada al LLM (modelo, fragmentos RAG, tokens, tiempo). **Default del servicio** |
+| `2` | DEBUG del bot (JSON de cada webhook, respuestas de Meta, tiempos) + el prompt y la respuesta **completos** del LLM |
+| `3` | Lo de 2 + DEBUG de librerías (httpx, telegram, uvicorn). ⚠️ httpx escribe la URL de Telegram, que lleva el token: no compartas ese log |
+
+Sin `--debug` se usa `BIAANI_DEBUG` del `.env`, y si tampoco está, `LOG_LEVEL` y `LOG_LLM` como antes. La primera línea del log dice qué quedó activo: `Iniciando servidor Biaani (--debug 1: logs INFO, LLM 1)`.
+
+En el servicio el nivel va en `ExecStart` (`--debug 1`). Para cambiarlo: `sudo systemctl edit --full biaani-bot`, cambia el número y `sudo systemctl restart biaani-bot`. Si instalaste el servicio antes de este cambio, vuelve a copiarlo (`sudo cp deploy/biaani-bot.service /etc/systemd/system/ && sudo systemctl daemon-reload`, o corre otra vez `deploy/instalar.sh`).
 
 **Qué buscar en el log** (cada línea dice de dónde viene: `biaani.whatsapp`, `biaani.telegram`, `biaani.web`, `biaani.funnel`, `biaani.llm`, `biaani.rag`, `biaani.memoria`, `biaani.ajustes`):
 
@@ -387,7 +407,7 @@ curl -s -H "$T" localhost:8000/admin/estado | python -m json.tool     # repetir 
 curl -s -X DELETE -H "$T" localhost:8000/admin/config/system_prompt   # prompt de vuelta al del código
 ```
 
-**Límites.** Funciona con **un** proceso de uvicorn (el servicio actual). El modelo de *embeddings* sigue en el `.env`: cambiarlo obliga a reindexar (el benchmark lo compara). `python -m app.main` (chat de consola) no lee la base: usa los defaults del `.env` o `--model`.
+**Límites.** Funciona con **un** proceso de uvicorn (el servicio actual). El modelo de *embeddings* sigue en el `.env`: cambiarlo obliga a reindexar (el benchmark lo compara). `python -m app.main` (chat de consola) no lee la base: usa los defaults del `.env` o `--model` (y `--debug N`).
 
 ---
 

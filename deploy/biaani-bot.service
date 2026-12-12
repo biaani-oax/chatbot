@@ -14,7 +14,10 @@ User=biaani
 WorkingDirectory=/home/biaani/projects/chatbot
 # El .env lo sigue leyendo la app con python-dotenv desde WorkingDirectory
 # Solo escucha en local: Tailscale Funnel es quien lo expone a internet
-ExecStart=/home/biaani/projects/chatbot/.venv/bin/uvicorn app.api:app --host 127.0.0.1 --port 8000
+# --debug 0-3: 0 normal · 1 + resumen del LLM · 2 + prompts completos y JSON de webhooks
+# · 3 + librerías (escribe el token de Telegram). Para cambiarlo: sudo systemctl edit
+# --full biaani-bot, cambia el número y sudo systemctl restart biaani-bot
+ExecStart=/home/biaani/projects/chatbot/.venv/bin/python -m app --host 127.0.0.1 --port 8000 --debug 1
 # Sin esto los print() salen con retraso en journalctl
 Environment=PYTHONUNBUFFERED=1
 Restart=on-failure

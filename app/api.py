@@ -12,21 +12,19 @@ from fastapi.responses import PlainTextResponse
 
 load_dotenv()  # primero se lee el .env, y solo después las variables
 
-from app.logs import configurar_logs, corto
-configurar_logs()  # antes de importar el resto, para que todos usen el mismo formato
+from app import logs
+from app.logs import corto
+logs.configurar_logs()  # antes de importar el resto, para que todos usen el mismo formato
 
-from app.telegram_bot import construir_app
-#from app.llm import generate_response
-
+from app import rag, settings
+from app.admin import router as admin_router, revisar_token_al_arrancar
+from app.conversation import process_incoming_message
 from app.database.connection import connect_db, close_db
 from app.database.initialize import initialize_database
-from app import rag
 from app.tailscale import revisar_funnel
-from app import settings
-from app.admin import router as admin_router, revisar_token_al_arrancar
+from app.telegram_bot import construir_app
+from app.web_chat import limpiar_cada_dia, router as web_router
 
-from app.conversation import process_incoming_message
-from app.web_chat import router as web_router
 # ==========================================
 # CONFIGURACIÓN
 # ==========================================
@@ -42,6 +40,9 @@ MAX_EDAD_MENSAJE = int(os.getenv("MAX_EDAD_MENSAJE", "600"))  # segundos
 
 log = logging.getLogger("biaani.whatsapp")
 log_app = logging.getLogger("biaani")
+
+# Un solo cliente HTTP para Meta (reusa la conexión); se cierra al apagar.
+_meta = httpx.AsyncClient(timeout=30)
 
 
 def revisar_config_whatsapp():
@@ -61,7 +62,7 @@ def revisar_config_whatsapp():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
-    log_app.info("Iniciando servidor Biaani (LOG_LEVEL=%s)...", os.getenv("LOG_LEVEL", "INFO").upper())
+    log_app.info("Iniciando servidor Biaani (%s)...", logs.describir())
 
     # 0. Avisos de configuración: no detienen el arranque
     revisar_config_whatsapp()
@@ -71,14 +72,14 @@ async def lifespan(app: FastAPI):
     # 1. Conectar PostgreSQL
     await connect_db()
     log_app.info("PostgreSQL conectado.")
+    tareas: list[asyncio.Task] = []
 
     try:
         # 2. Inicializar tablas y datos
         await initialize_database()
 
         # 2b. Borrar conversaciones de la burbuja web sin actividad (WEB_RETENCION_DIAS)
-        from app.web_chat import limpiar_cada_dia
-        limpieza = asyncio.create_task(limpiar_cada_dia())
+        tareas.append(asyncio.create_task(limpiar_cada_dia()))
 
         # 3. Indexar los md del submódulo en Chroma (solo si cambiaron)
         await asyncio.to_thread(rag.indexar)
@@ -86,33 +87,30 @@ async def lifespan(app: FastAPI):
         # 3b. Ajustes en vivo (bot_ajustes) + autoprueba del modelo en segundo
         #     plano: el webhook ya contesta 200 a Meta y los mensajes esperan
         #     a que termine (ver app/settings.py).
-        tareas = [limpieza, *await settings.cargar()]
+        tareas += await settings.cargar()
 
         # 4. Iniciar Telegram
         tg = construir_app()
-
         await tg.initialize()
         await tg.start()
         await tg.updater.start_polling()
-
         app.state.telegram_app = tg
-
         log_app.info("Telegram iniciado (polling) como @%s.", tg.bot.username)
         log_app.info("Servidor Biaani listo.")
 
         try:
             yield
-
         finally:
             log_app.info("Deteniendo servidor Biaani...")
-            for t in tareas:
-                t.cancel()
             await tg.updater.stop()
             await tg.stop()
             await tg.shutdown()
 
     finally:
-        # 5. Cerrar PostgreSQL
+        # 5. Tareas de fondo, cliente de Meta y PostgreSQL (también si el arranque falló)
+        for t in tareas:
+            t.cancel()
+        await _meta.aclose()
         await close_db()
 # ==========================================
 # APLICACIÓN FASTAPI
@@ -143,6 +141,13 @@ app.include_router(web_router)
 
 # --- Funciones auxiliares ---
 
+def cambios(data: dict):
+    """Cada `value` del webhook de Meta (entry[].changes[]) junto con su `field`."""
+    for entry in data.get("entry", []):
+        for change in entry.get("changes", []):
+            yield change.get("field"), change.get("value", {})
+
+
 def normalizar_mx(numero: str) -> str:
     # El webhook entrega 521 + 10 dígitos; la lista de destinatarios usa 52 + 10 dígitos
     if numero.startswith("521") and len(numero) == 13:
@@ -156,17 +161,16 @@ async def enviar_whatsapp(destino: str, texto: str):
     destino = normalizar_mx(destino)
     url = f"https://graph.facebook.com/{GRAPH_VERSION}/{PHONE_NUMBER_ID}/messages"
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            r = await client.post(
-                url,
-                headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"},
-                json={
-                    "messaging_product": "whatsapp",
-                    "to": destino,
-                    "type": "text",
-                    "text": {"body": texto[:4000]},
-                },
-            )
+        r = await _meta.post(
+            url,
+            headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"},
+            json={
+                "messaging_product": "whatsapp",
+                "to": destino,
+                "type": "text",
+                "text": {"body": texto[:4000]},
+            },
+        )
     except httpx.HTTPError as e:
         log.error("No se pudo enviar a %s (sin respuesta de Meta): %r", destino, e)
         return
@@ -181,70 +185,50 @@ async def enviar_whatsapp(destino: str, texto: str):
 # PROCESAMIENTO DE MENSAJES
 # ==========================================
 async def procesar(data: dict):
+    for _, value in cambios(data):
+        contactos = {c.get("wa_id"): c.get("profile", {}).get("name") for c in value.get("contacts", [])}
 
-    for entry in data.get("entry", []):
+        for msg in value.get("messages", []):
+            if msg.get("type") != "text":
+                log.info("Mensaje de tipo '%s' de %s ignorado (solo se contesta texto).",
+                         msg.get("type"), msg.get("from"))
+                continue
 
-        for change in entry.get("changes", []):
+            numero = msg.get("from")
+            texto = msg.get("text", {}).get("body", "")
+            message_id = msg.get("id")
+            if not numero or not texto or not message_id:
+                log.warning("Mensaje incompleto ignorado: %s", msg)
+                continue
 
-            value = change.get("value", {})
+            edad = time.time() - int(msg.get("timestamp", time.time()))
+            if edad > MAX_EDAD_MENSAJE:
+                log.warning("Mensaje atrasado (%d s) de %s, no se contesta: %s",
+                            int(edad), numero, corto(texto, 40))
+                continue
 
-            # Obtener nombres de los contactos
-            contactos = {
-                contacto.get("wa_id"): contacto.get(
-                    "profile", {}
-                ).get("name")
-                for contacto in value.get("contacts", [])
-            }
-
-            for msg in value.get("messages", []):
-
-                if msg.get("type") != "text":
+            nombre = contactos.get(numero)
+            log.info("← %s (%s): %s", numero, nombre or "?", corto(texto))
+            t0 = time.perf_counter()
+            try:
+                respuesta = await process_incoming_message(
+                    platform="whatsapp",
+                    platform_user_id=numero,
+                    display_name=nombre,
+                    text=texto,
+                    platform_message_id=message_id,
+                )
+                # None = ya procesado (Meta reintentó) o piloto automático apagado
+                if respuesta is None:
+                    log.info("Mensaje %s sin respuesta (duplicado o piloto automático apagado).", message_id[-8:])
                     continue
+                log.debug("Respuesta generada en %.1f s", time.perf_counter() - t0)
+                await enviar_whatsapp(numero, respuesta.strip())
 
-                numero = msg.get("from")
-                texto = msg.get("text", {}).get("body", "")
-                message_id = msg.get("id")
-
-                if not numero or not texto or not message_id:
-                    log.warning("Mensaje incompleto ignorado: %s", msg)
-                    continue
-
-                edad = time.time() - int(msg.get("timestamp", time.time()))
-                if edad > MAX_EDAD_MENSAJE:
-                    log.warning("Mensaje atrasado (%d s) de %s, no se contesta: %s",
-                                int(edad), numero, corto(texto, 40))
-                    continue
-
-                log.info("← %s (%s): %s", numero, contactos.get(numero) or "?", corto(texto))
-                t0 = time.perf_counter()
-
-                try:
-
-                    respuesta = await process_incoming_message(
-                        platform="whatsapp",
-                        platform_user_id=numero,
-                        display_name=contactos.get(numero),
-                        text=texto,
-                        platform_message_id=message_id
-                    )
-
-                    # Si el mensaje ya fue procesado, no responder otra vez
-                    if respuesta is None:
-                        log.info("Mensaje %s sin respuesta (duplicado o piloto automático apagado).", message_id[-8:])
-                        continue
-
-                    log.debug("Respuesta generada en %.1f s", time.perf_counter() - t0)
-                    await enviar_whatsapp(numero, respuesta.strip())
-
-                except Exception:
-
-                    log.exception("Error procesando mensaje de WhatsApp de %s (id=%s, texto=%s)",
-                                  numero, message_id[-8:], corto(texto, 40))
-
-                    await enviar_whatsapp(
-                        numero,
-                        "Tuve un problema al procesar tu mensaje. Intenta de nuevo."
-                    )
+            except Exception:
+                log.exception("Error procesando mensaje de WhatsApp de %s (id=%s, texto=%s)",
+                              numero, message_id[-8:], corto(texto, 40))
+                await enviar_whatsapp(numero, "Tuve un problema al procesar tu mensaje. Intenta de nuevo.")
 
 # ==========================================
 # VERIFICACIÓN DEL WEBHOOK DE META
@@ -292,22 +276,18 @@ def describir_evento(data: dict):
     Meta manda un webhook por cada MENSAJE entrante y además uno por cada
     ESTADO de los mensajes que envía el bot (sent, delivered, read, failed).
     Esos estados son los "fantasmas" que se veían en la consola: no son mensajes.
+    Los mensajes de texto ya los anuncia procesar() con "←"; aquí solo van en DEBUG.
     """
-    for entry in data.get("entry", []):
-        for change in entry.get("changes", []):
-            value = change.get("value", {})
-            hubo_algo = False
-            for m in value.get("messages", []):
-                hubo_algo = True
-                log.info("Webhook: mensaje %s de %s id=%s", m.get("type"), m.get("from"), m.get("id", "")[-8:])
-            for st in value.get("statuses", []):
-                hubo_algo = True
-                if st.get("status") == "failed":
-                    log.error("Meta no pudo entregar el mensaje id=%s a %s: %s",
-                              st.get("id", "")[-8:], st.get("recipient_id"), st.get("errors"))
-                else:
-                    log.debug("Webhook: estado '%s' de mensaje enviado id=%s",
-                              st.get("status"), st.get("id", "")[-8:])
-            if not hubo_algo:
-                log.info("Webhook sin mensajes ni estados (campo '%s').", change.get("field"))
-
+    for field, value in cambios(data):
+        mensajes, estados = value.get("messages", []), value.get("statuses", [])
+        for m in mensajes:
+            log.debug("Webhook: mensaje %s de %s id=%s", m.get("type"), m.get("from"), m.get("id", "")[-8:])
+        for st in estados:
+            if st.get("status") == "failed":
+                log.error("Meta no pudo entregar el mensaje id=%s a %s: %s",
+                          st.get("id", "")[-8:], st.get("recipient_id"), st.get("errors"))
+            else:
+                log.debug("Webhook: estado '%s' de mensaje enviado id=%s",
+                          st.get("status"), st.get("id", "")[-8:])
+        if not mensajes and not estados:
+            log.info("Webhook sin mensajes ni estados (campo '%s').", field)
