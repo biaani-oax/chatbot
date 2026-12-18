@@ -7,7 +7,8 @@ aviso claro en journalctl en lugar de un silencio.
 
 Variables del .env:
     APP_PORT=8000          # puerto local de uvicorn (el de deploy/biaani-bot.service)
-    CHECK_FUNNEL=1         # 0 = no revisar (p. ej. en Windows o con ngrok)
+    CHECK_FUNNEL=1         # 0 = no revisar (Cloudflare Tunnel, Windows, ngrok)
+    PUBLIC_URL=https://bot.biaanioax.com   # con CHECK_FUNNEL=0, solo se anota en el log
 """
 import json
 import logging
@@ -21,6 +22,7 @@ log = logging.getLogger("biaani.funnel")
 
 APP_PORT = int(os.getenv("APP_PORT", "8000"))
 CHECK_FUNNEL = os.getenv("CHECK_FUNNEL", "1") != "0"
+PUBLIC_URL = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
 
 
 def _puerto_de_uvicorn() -> int:
@@ -89,6 +91,9 @@ def revisar_funnel() -> str | None:
     Devuelve la URL pública del webhook si la encontró.
     """
     if not CHECK_FUNNEL:
+        if PUBLIC_URL:
+            log.info("Webhook público (PUBLIC_URL): %s/webhook — es la URL que va en Meta.", PUBLIC_URL)
+            return f"{PUBLIC_URL}/webhook"
         log.info("Chequeo de Tailscale Funnel desactivado (CHECK_FUNNEL=0).")
         return None
 

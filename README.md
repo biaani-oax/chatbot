@@ -196,6 +196,8 @@ pip install -r requirements.txt
 
 ### Archivo `.env` (en la raíz, nunca se sube)
 
+Plantilla lista para el dominio: `cp .env.example .env`. Referencia de cada variable:
+
 ```
 META_VERIFY_TOKEN=elige_un_texto_secreto
 META_ACCESS_TOKEN=token_generado_en_meta
@@ -213,8 +215,10 @@ MAX_HISTORY_MESSAGES=10  # mensajes previos (usuario + bot) que se mandan al LLM
 BIAANI_DEBUG=            # 0-3, igual que --debug (ver "Nivel de depuración"); si se usa, ignora los dos de abajo
 LOG_LEVEL=INFO           # sin --debug: DEBUG · INFO · WARNING · ERROR
 LOG_LLM=1                # sin --debug: 0 nada · 1 resumen · 2 todo lo que recibe el LLM
+APP_HOST=127.0.0.1       # dónde escucha `python -m app` (si trae --host, gana ese)
 APP_PORT=8000            # puerto de uvicorn; se usa para revisar Funnel (si uvicorn trae --port, gana ese)
-CHECK_FUNNEL=1           # 0 = no revisar Tailscale Funnel al arrancar (Windows, ngrok)
+CHECK_FUNNEL=1           # 0 = no revisar Tailscale Funnel al arrancar (Cloudflare Tunnel, Windows, ngrok)
+PUBLIC_URL=              # URL pública sin "/" final (https://bot.biaanioax.com); con CHECK_FUNNEL=0 se anota en el log
 RAG_TOP_K=3              # fragmentos que se mandan al LLM
 RAG_MAX_DIST=1.0         # descarta fragmentos más lejanos (0 = idéntico); calibrar
 MAX_EDAD_MENSAJE=600     # segundos; mensajes más viejos no se contestan
@@ -235,7 +239,7 @@ AJUSTES_CADA=10          # segundos entre revisiones de bot_ajustes
 AUTOPRUEBA_AL_ARRANCAR=1 # 0 = no probar el modelo al arrancar (depurar rápido)
 AUTOPRUEBA_ESPERA_MAX=600  # segundos que un mensaje espera a la autoprueba antes de contestarse igual
 ADMIN_TOKEN=             # 32+ caracteres; vacío = API /admin desactivada (la página no la necesita)
-ADMIN_CORS_ORIGINS=      # solo si un navegador llama /admin directo: https://biaani.mx
+ADMIN_CORS_ORIGINS=      # solo si un navegador llama /admin directo: https://app.biaanioax.com
 
 # Canal "web" (burbuja de chat de la página). Vacío = apagado. La MISMA llave va en
 # BOT_WEB_TOKEN de webpage/plataforma/.env (plataforma/instalar.sh la pone en los dos).
@@ -300,6 +304,17 @@ Luego `python -m app.database.setup` (o arrancar el servidor) crea las tablas de
 | `No se encontró DATABASE_URL` | Falta el `.env` o la variable | Crear `.env` en la raíz (ver arriba) |
 
 > Si ya tenías datos en la base vieja `biaani`, no se pasan solos. Después de correr el script, copia solo los datos: `pg_dump -U postgres --data-only --no-owner biaani | psql -U biaani -d biaani_chatbot` (el aviso de `company_knowledge` se puede ignorar).
+
+### Exponer el webhook con Cloudflare Tunnel (bot.biaanioax.com)
+
+El túnel `cloudflared` de esta máquina (lo instala `biaani-infra/playbooks/cloudflared.yml`) manda
+`bot.biaanioax.com` a `http://127.0.0.1:8000`. Cloudflare pone el HTTPS.
+
+1. En el `.env`: `PUBLIC_URL=https://bot.biaanioax.com` y `CHECK_FUNNEL=0`. Al arrancar, el log dice la URL del webhook.
+2. Si antes usabas Funnel, quítalo: `sudo tailscale funnel --https=443 off`. Para instalar sin Funnel: `./deploy/instalar.sh --sin-funnel`.
+3. En Meta (WhatsApp → Configuración → Webhook): `https://bot.biaanioax.com/webhook` y el mismo `META_VERIFY_TOKEN` → **Verificar y guardar**.
+
+Igual que con Funnel, cualquiera con la URL puede hacer POST al webhook: por eso la rama `webhook-firma`.
 
 ### Exponer el webhook (Tailscale Funnel)
 
